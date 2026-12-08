@@ -1,0 +1,87 @@
+###############################################################################
+# 本地离线 TTS：sherpa-onnx + VITS aishell3
+# 目标：消除 EdgeTTS 网络首包延迟（实测 1.8s+），本地合成可低至 0.1~0.4s
+###############################################################################
+
+import os
+import time
+
+import numpy as np
+import resampy
+import sherpa_onnx
+
+from utils.logger import logger
+from .base_tts import BaseTTS, State
+from registry import register
+
+
+@register("tts", "sherpa-onnx")
+class SherpaOnnxTTS(BaseTTS):
+    def __init__(self, opt, parent):
+        super().__init__(opt, parent)
+
+        model_dir = os.environ.get(
+            "SHERPA_TTS_MODEL_DIR",
+            "/opt/data/models/tts/vits-zh-aishell3",
+        )
+        self.sid = int(os.environ.get("SHERPA_TTS_SID", "0"))
+        self.speed = float(os.environ.get("SHERPA_TTS_SPEED", "1.0"))
+        num_threads = int(os.environ.get("SHERPA_TTS_THREADS", "4"))
+
+        config = sherpa_onnx.OfflineTtsConfig(
+            model=sherpa_onnx.OfflineTtsModelConfig(
+                vits=sherpa_onnx.OfflineTtsVitsModelConfig(
+                    model=os.path.join(model_dir, "vits-aishell3.onnx"),
+                    lexicon=os.path.join(model_dir, "lexicon.txt"),
+                    tokens=os.path.join(model_dir, "tokens.txt"),
+                ),
+                num_threads=num_threads,
+                provider="cpu",
+            ),
+            max_num_sentences=1,
+        )
+        self.tts = sherpa_onnx.OfflineTts(config)
+
+        # 预热首帧路径，避免第一条弹幕支付 numba / librosa 冷启动成本
+        # resampy 首次约 0.7s，librosa mel 首次约 0.25s
+        resampy.resample(
+            np.zeros(8000, dtype=np.float32), sr_orig=8000, sr_new=16000
+        )
+        try:
+            from avatars.wav2lip import audio as wav2lip_audio
+            wav2lip_audio.melspectrogram(np.zeros(16000, dtype=np.float32))
+        except Exception as exc:
+            logger.debug("mel prewarm skipped: %s", exc)
+
+        logger.info(
+            "SherpaOnnxTTS loaded: dir=%s sid=%d speed=%.2f threads=%d",
+            model_dir, self.sid, self.speed, num_threads,
+        )
+
+    def txt_to_audio(self, msg: tuple[str, dict]):
+        text, textevent = msg
+        started = time.perf_counter()
+        audio = self.tts.generate(text, sid=self.sid, speed=self.speed)
+        elapsed = time.perf_counter() - started
+        logger.info("-------sherpa tts time:%.4fs", elapsed)
+
+        stream = np.asarray(audio.samples, dtype=np.float32)
+        if stream.ndim > 1:
+            stream = stream[:, 0]
+        if audio.sample_rate != self.sample_rate and stream.size:
+            stream = resampy.resample(
+                stream, sr_orig=audio.sample_rate, sr_new=self.sample_rate
+            )
+
+        streamlen = stream.shape[0]
+        idx = 0
+        while streamlen >= self.chunk and self.state == State.RUNNING:
+            eventpoint = {}
+            streamlen -= self.chunk
+            if idx == 0:
+                eventpoint = {"status": "start", "text": text}
+            elif streamlen < self.chunk:
+                eventpoint = {"status": "end", "text": text}
+            eventpoint.update(**textevent)
+            self.parent.put_audio_frame(stream[idx:idx + self.chunk], eventpoint)
+            idx += self.chunk
