@@ -415,9 +415,10 @@ kbd{
     </div>
 
     <form class="quick" onsubmit="return quickSend(event)">
-      <input id="quickInput" autocomplete="off" placeholder="输入一条弹幕，回车立刻发送">
-      <button type="submit" class="btn brand icon" title="发送">
+      <input id="quickInput" autocomplete="off" placeholder="单条弹幕，输入后按回车立即发送">
+      <button type="submit" class="btn brand" style="height:46px;padding:0 18px" title="立即发送这一条">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+        发送
       </button>
     </form>
   </section>
@@ -474,8 +475,8 @@ kbd{
 
       <div class="actions">
         <button class="btn brand" id="btnStart" onclick="startQueue()">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-          开始
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          开始发送
         </button>
         <button class="btn" id="btnPause" onclick="togglePause()" disabled>
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>
