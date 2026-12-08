@@ -29,3 +29,9 @@ mediamtx.zip
 mediamtx_server/
 debug_*.sdp
 *.m3u8
+
+# 本地截图调试目录
+.shots/
+
+# 本地截图调试目录
+.shots/

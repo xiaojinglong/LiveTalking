@@ -68,6 +68,18 @@ class SherpaOnnxTTS(BaseTTS):
         stream = np.asarray(audio.samples, dtype=np.float32)
         if stream.ndim > 1:
             stream = stream[:, 0]
+
+        # 音量归一化：VITS 原始输出峰值偏低（实测 -19dBFS），听感像"没声音/很小声"。
+        # 按句把峰值抬到 TTS_PEAK（默认 0.85 ≈ -1.4dBFS），已达标的不动，避免削波。
+        try:
+            target_peak = float(os.getenv("TTS_PEAK", "0.85"))
+        except ValueError:
+            target_peak = 0.85
+        if stream.size and 0 < target_peak <= 1.0:
+            peak = float(np.max(np.abs(stream)))
+            if peak > 1e-4 and peak < target_peak:
+                stream = np.clip(stream * (target_peak / peak), -1.0, 1.0)
+
         if audio.sample_rate != self.sample_rate and stream.size:
             stream = resampy.resample(
                 stream, sr_orig=audio.sample_rate, sr_new=self.sample_rate

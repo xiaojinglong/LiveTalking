@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import time
 from collections import deque
 
@@ -73,6 +74,8 @@ input,textarea{font-family:inherit}
   font-size:11.5px;font-weight:600;color:#ff8a6b;letter-spacing:.6px;margin-left:4px;
 }
 .live-tag .dot{width:6px;height:6px;border-radius:50%;background:var(--brand-2);animation:beat 2s ease-in-out infinite}
+.live-tag.off{background:rgba(255,255,255,.045);border-color:var(--line);color:#8a8a94}
+.live-tag.off .dot{background:#63636d;animation:none;box-shadow:none}
 @keyframes beat{0%,100%{opacity:1;box-shadow:0 0 0 0 rgba(255,112,67,.6)}50%{opacity:.65;box-shadow:0 0 0 5px rgba(255,112,67,0)}}
 
 .metrics{display:flex;align-items:center;gap:10px}
@@ -88,12 +91,37 @@ input,textarea{font-family:inherit}
 .metric.primary{background:rgba(238,77,45,.08);border-color:rgba(238,77,45,.22)}
 .metric.primary .ic{color:var(--brand-2)}
 
+/* 顶栏操作按钮 */
+.hbtn{
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  height:44px;padding:0 14px;border-radius:11px;cursor:pointer;
+  background:rgba(255,255,255,.035);border:1px solid var(--line);
+  color:var(--dim);font-size:12.5px;font-weight:500;transition:.15s;white-space:nowrap;
+}
+.hbtn:hover{background:#22222a;color:#fff;border-color:var(--line-2)}
+.hbtn svg{width:16px;height:16px;flex:0 0 16px}
+.hbtn.on{background:rgba(238,77,45,.13);border-color:rgba(238,77,45,.36);color:#ff8a6b}
+.hbtn.mute{background:rgba(245,184,61,.11);border-color:rgba(245,184,61,.36);color:var(--warn)}
+.hbtn.mute svg{animation:pulse 1.9s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
+
 /* ══════════ 布局 ══════════ */
 main{
   height:calc(100% - 68px);padding:14px;
   display:grid;grid-template-columns:5fr 3fr 2fr;
   gap:14px;align-items:stretch;
 }
+
+/* ── 满屏（剧场）模式：画面独占整屏，侧栏隐藏 ── */
+body.theater header.top,
+body.theater .col-mid,
+body.theater .col-side{display:none!important}
+body.theater main{grid-template-columns:1fr;height:100vh;padding:0;gap:0}
+body.theater .col-stage{gap:0}
+body.theater .stage{border:0;border-radius:0;box-shadow:none}
+body.theater .stage-bar{display:none}
+body.theater .screen::after{background:radial-gradient(82% 74% at 50% 50%,transparent 58%,rgba(0,0,0,.42) 100%)}
+body.theater .screen.fill video{width:auto;height:100%;max-width:100%;max-height:100%;object-fit:contain}
 
 /* ══════════ 左：直播舞台 ══════════ */
 .col-stage{display:flex;flex-direction:column;gap:12px;min-height:0}
@@ -119,18 +147,38 @@ main{
 /* 画面模糊铺底：把竖屏视频两侧的黑边填满 */
 .bgc{
   position:absolute;inset:0;width:100%;height:100%;z-index:0;
-  filter:blur(56px) brightness(.22) saturate(1.3);
-  transform:scale(1.18);
+  filter:blur(72px) brightness(.62) saturate(1.1);
+  transform:scale(1.2);
 }
 .screen.idle .bgc{display:none}
 .screen::after{
   content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
   background:
-    linear-gradient(90deg,rgba(0,0,0,.62) 0%,rgba(0,0,0,.05) 26%,rgba(0,0,0,.05) 74%,rgba(0,0,0,.62) 100%),
-    radial-gradient(70% 62% at 50% 50%,transparent 42%,rgba(0,0,0,.5) 100%);
+    linear-gradient(90deg,rgba(0,0,0,.34) 0%,rgba(0,0,0,0) 20%,rgba(0,0,0,0) 80%,rgba(0,0,0,.34) 100%),
+    radial-gradient(80% 72% at 50% 50%,transparent 52%,rgba(0,0,0,.38) 100%);
 }
 .screen video{position:relative;z-index:2;max-width:100%;max-height:100%;object-fit:contain;display:block}
+/* 裁切填满：竖屏画面放大到无黑边（会裁掉上下） */
+.screen.fill video{width:100%;height:100%;max-width:none;max-height:none;object-fit:cover}
 .screen.idle video{opacity:0}
+/* 画面底部操作浮层 */
+.stage-dock{
+  position:absolute;left:0;right:0;bottom:0;z-index:5;
+  display:flex;flex-direction:column;gap:9px;padding:34px 14px 14px;
+  background:linear-gradient(180deg,rgba(7,7,9,0) 0%,rgba(7,7,9,.72) 46%,rgba(7,7,9,.9) 100%);
+  opacity:1;transition:.2s;
+}
+.screen.idle .stage-dock{opacity:.9}
+.dock-pills{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dock-row{display:flex;gap:9px}
+.exit-full{
+  display:none;position:absolute;right:14px;top:12px;z-index:9;
+  height:32px;padding:0 13px;border-radius:9px;cursor:pointer;
+  background:rgba(10,10,12,.8);border:1px solid rgba(255,255,255,.15);color:#d8d8de;
+  font-size:12px;align-items:center;gap:6px;backdrop-filter:blur(10px);
+}
+.exit-full:hover{background:rgba(238,77,45,.92);color:#fff;border-color:transparent}
+body.theater .exit-full{display:inline-flex}
 .placeholder{
   position:absolute;inset:0;z-index:1;
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
@@ -170,15 +218,18 @@ main{
 .pill b{color:#d0d0d8;font-weight:500}
 .pill svg{width:13px;height:13px;color:var(--dim2)}
 
-/* 单条快发 */
-.quick{display:flex;gap:9px;flex:0 0 auto}
+/* 单条快发（浮在画面底部） */
+.quick{display:flex;gap:9px;flex:1;min-width:0}
 .quick input{
-  flex:1;min-width:0;height:46px;padding:0 15px;
-  background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  flex:1;min-width:0;height:44px;padding:0 14px;
+  background:rgba(16,16,20,.74);backdrop-filter:blur(16px);
+  border:1px solid rgba(255,255,255,.15);border-radius:11px;
   color:var(--txt);font-size:13.5px;outline:none;transition:.16s;
 }
-.quick input::placeholder{color:var(--dim2)}
-.quick input:focus{border-color:rgba(238,77,45,.55);background:#16161a;box-shadow:0 0 0 3px rgba(238,77,45,.09)}
+.quick input::placeholder{color:#8b8b96}
+.quick input:focus{border-color:rgba(238,77,45,.6);background:rgba(22,22,26,.9);box-shadow:0 0 0 3px rgba(238,77,45,.14)}
+.quick .btn{height:44px}
+.dock-pills .pill{background:rgba(16,16,20,.6);backdrop-filter:blur(12px);border-color:rgba(255,255,255,.13)}
 
 /* ══════════ 按钮 ══════════ */
 .btn{
@@ -377,7 +428,7 @@ kbd{
       <h1>数字人直播台</h1>
       <p>Shopee 直播间 · 实时弹幕驱动</p>
     </div>
-    <span class="live-tag" id="liveTag"><span class="dot"></span>LIVE</span>
+    <span class="live-tag" id="liveTag"><span class="dot"></span><span id="liveTxt">LIVE</span></span>
   </div>
   <div class="metrics">
     <div class="metric primary">
@@ -392,6 +443,18 @@ kbd{
       <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20v-3"/></svg>
       <span class="kv"><label>状态</label><b id="mSt">连接中</b></span>
     </div>
+    <button class="hbtn mute" id="btnSound" onclick="toggleSound()" title="浏览器禁止自动播放声音，需手动开启一次">
+      <svg id="icoSound" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6M16 9l6 6"/></svg>
+      <span id="soundTxt">开启声音</span>
+    </button>
+    <button class="hbtn" id="btnFit" onclick="toggleFit()" title="裁切填满：放大画面去掉两侧黑边">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+      <span>裁切填满</span>
+    </button>
+    <button class="hbtn" id="btnFull" onclick="toggleFull()" title="满屏观看（隐藏两侧面板，Esc 退出）">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9V5a2 2 0 0 1 2-2h4M21 9V5a2 2 0 0 0-2-2h-4M3 15v4a2 2 0 0 0 2 2h4M21 15v4a2 2 0 0 1-2 2h-4"/></svg>
+      <span>满屏</span>
+    </button>
   </div>
 </header>
 
@@ -417,30 +480,34 @@ kbd{
           <em>推流启动后画面自动出现</em>
         </div>
         <div class="lat-chip" id="latChip"><span class="dot"></span><span id="latText">连接中…</span></div>
-      </div>
-      <div class="stage-foot">
-        <span class="pill">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>
-          主播 <b>小雅</b>
-        </span>
-        <span class="pill">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3Z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 19v3"/></svg>
-          音色 <b>女声·50</b>
-        </span>
-        <span class="pill">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h8l-1 8 10-12h-8l1-8Z"/></svg>
-          待机 <b>自然微动</b>
-        </span>
+        <button class="exit-full" onclick="toggleFull()">✕ 退出满屏</button>
+
+        <!-- 画面内浮层：状态 + 单条快发 -->
+        <div class="stage-dock">
+          <div class="dock-pills">
+            <span class="pill">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>
+              主播 <b>__NAME__</b>
+            </span>
+            <span class="pill">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3Z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 19v3"/></svg>
+              音色 <b>__VOICE__</b>
+            </span>
+            <span class="pill">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h8l-1 8 10-12h-8l1-8Z"/></svg>
+              待机 <b>__IDLE__</b>
+            </span>
+          </div>
+          <form class="quick" onsubmit="return quickSend(event)">
+            <input id="quickInput" autocomplete="off" placeholder="单条弹幕，输入后按回车立即发送">
+            <button type="submit" class="btn brand" style="padding:0 20px" title="立即发送这一条">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+              发送
+            </button>
+          </form>
+        </div>
       </div>
     </div>
-
-    <form class="quick" onsubmit="return quickSend(event)">
-      <input id="quickInput" autocomplete="off" placeholder="单条弹幕，输入后按回车立即发送">
-      <button type="submit" class="btn brand" style="height:46px;padding:0 18px" title="立即发送这一条">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-        发送
-      </button>
-    </form>
   </section>
 
   <!-- ═══ 中：弹幕编排 ═══ -->
@@ -558,10 +625,20 @@ let player = null, hls = null, mode = '';
 
 const bgc = document.getElementById('bgc');
 const bctx = bgc.getContext('2d');
-setInterval(() => {
-  if (!v.videoWidth || screenEl.classList.contains('idle')) return;
-  try { bctx.drawImage(v, 0, 0, bgc.width, bgc.height); } catch (e) {}
-}, 250);
+
+/* 背景铺底：等比裁切铺满整块画布（不变形） */
+function paintBg(){
+  const vw = v.videoWidth, vh = v.videoHeight;
+  if (!vw || !vh || screenEl.classList.contains('idle')) return;
+  const r = screenEl.getBoundingClientRect();
+  const cw = Math.max(2, Math.round(r.width / 2.5));
+  const ch = Math.max(2, Math.round(r.height / 2.5));
+  if (bgc.width !== cw || bgc.height !== ch){ bgc.width = cw; bgc.height = ch; }
+  const s = Math.max(cw / vw, ch / vh);
+  const dw = vw * s, dh = vh * s;
+  try { bctx.drawImage(v, (cw - dw) / 2, (ch - dh) / 2, dw, dh); } catch (e) {}
+}
+setInterval(paintBg, 400);
 
 function markReady(){
   screenEl.classList.remove('idle');
@@ -573,8 +650,9 @@ v.addEventListener('playing', markReady);
 
 if (window.flvjs && flvjs.isSupported()) {
   player = flvjs.createPlayer(
-    { type:'flv', url:'/flv/live/stream', isLive:true },
-    { enableStashBuffer:false, stashInitialSize:128, lazyLoad:false, enableWorker:false }
+    { type:'flv', url:'/flv/live/stream', isLive:true, hasAudio:true, hasVideo:true },
+    { enableStashBuffer:false, stashInitialSize:128, lazyLoad:false, enableWorker:false,
+      fixAudioTimestampGap:true, autoCleanupSourceBuffer:true }
   );
   player.attachMediaElement(v);
   player.load();
@@ -629,13 +707,100 @@ async function pollStatus() {
     mSt.textContent = live ? '直播中' : '等待信号';
     mSt.className = live ? 'ok' : 'warn';
     if (live) screenEl.classList.remove('idle');
+    const tag = document.getElementById('liveTag');
+    if (tag){
+      tag.classList.toggle('off', !live);
+      document.getElementById('liveTxt').textContent = live ? 'LIVE' : 'OFFLINE';
+    }
   } catch (e) {}
 }
 setInterval(pollStatus, 700);
 pollStatus();
 
-/* ══════════ 发送 ══════════ */
+/* ══════════ 声音 / 满屏 / 裁切 ══════════ */
 const $ = id => document.getElementById(id);
+const ICON_SND_ON  = '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.7 5.3a9 9 0 0 1 0 13.4"/>';
+const ICON_SND_OFF = '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6M16 9l6 6"/>';
+
+function paintSound(){
+  const on = !v.muted && v.volume > 0;
+  const b = $('btnSound');
+  $('icoSound').innerHTML = on ? ICON_SND_ON : ICON_SND_OFF;
+  $('soundTxt').textContent = on ? '声音已开' : '开启声音';
+  b.classList.toggle('mute', !on);
+  b.classList.toggle('on', on);
+}
+
+function setSound(on){
+  v.muted = !on;
+  v.volume = on ? 1 : 0;
+  if (on) v.play().catch(()=>{});
+  paintSound();
+  try { localStorage.setItem('lt_sound', on ? '1' : '0'); } catch(e){}
+}
+function toggleSound(){ setSound(v.muted || v.volume === 0); }
+
+function toggleFit(){
+  const on = screenEl.classList.toggle('fill');
+  $('btnFit').classList.toggle('on', on);
+  try { localStorage.setItem('lt_fit', on ? '1' : '0'); } catch(e){}
+}
+
+function toggleFull(){
+  const on = document.body.classList.toggle('theater');
+  $('btnFull').classList.toggle('on', on);
+  if (on) {
+    if (document.documentElement.requestFullscreen)
+      document.documentElement.requestFullscreen().catch(()=>{});
+  } else if (document.fullscreenElement && document.exitFullscreen) {
+    document.exitFullscreen().catch(()=>{});
+  }
+}
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && document.body.classList.contains('theater')){
+    document.body.classList.remove('theater');
+    $('btnFull').classList.remove('on');
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.body.classList.contains('theater')){
+    document.body.classList.remove('theater');
+    $('btnFull').classList.remove('on');
+  }
+  if (e.key === 'f' && !e.ctrlKey && !e.metaKey && document.activeElement.tagName !== 'INPUT'
+      && document.activeElement.tagName !== 'TEXTAREA'){
+    toggleFull();
+  }
+});
+
+/* 首次访问恢复偏好；若上次开过声音，本次首个手势自动打开 */
+(function initPrefs(){
+  let snd = null, fit = null;
+  try { snd = localStorage.getItem('lt_sound'); fit = localStorage.getItem('lt_fit'); } catch(e){}
+  const q = new URLSearchParams(location.search);
+  if (fit === '0' || q.get('fit') === '0'){ screenEl.classList.remove('fill'); }
+  else { screenEl.classList.add('fill'); $('btnFit').classList.add('on'); }
+  if (q.get('theater') === '1'){
+    document.body.classList.add('theater');
+    $('btnFull').classList.add('on');
+  }
+  if (snd === '1'){
+    const once = () => { setSound(true); document.removeEventListener('pointerdown', once); };
+    document.addEventListener('pointerdown', once, { once:true });
+  }
+  paintSound();
+  /* 自检模式 ?diag=1：把音视频解码字节数写进标题，供命令行核验 */
+  if (q.get('diag') === '1'){
+    setSound(true);
+    setInterval(() => {
+      document.title = 'A=' + (v.webkitAudioDecodedByteCount || 0)
+                     + ' V=' + (v.webkitVideoDecodedByteCount || 0)
+                     + ' M=' + (v.muted ? 1 : 0);
+    }, 700);
+  }
+})();
+
+/* ══════════ 发送 ══════════ */
 
 async function postHuman(text) {
   const r = await fetch('/human', {
@@ -1032,8 +1197,23 @@ class FLVBroadcaster:
 broadcaster = FLVBroadcaster()
 
 
+IDLE_LABEL = {"lip": "自然微动", "static": "定格", "-1": "原始循环"}
+
+
+def render_player() -> str:
+    """把启动参数注入页面：音色 / 待机模式 / 主播名都跟服务端真实值一致。"""
+    sid = os.getenv("SHERPA_TTS_SID", "").strip()
+    idle_mode = os.getenv("IDLE_MODE", "lip").strip()
+    voice = f"女声·{sid}" if sid.isdigit() else (sid or "--")
+    name = os.getenv("AVATAR_NAME", "").strip() or "主播"
+    return (PLAYER
+            .replace("__VOICE__", voice)
+            .replace("__IDLE__", IDLE_LABEL.get(idle_mode, idle_mode or "--"))
+            .replace("__NAME__", name))
+
+
 async def player(req):
-    return web.Response(text=PLAYER, content_type="text/html")
+    return web.Response(text=render_player(), content_type="text/html")
 
 
 async def stream(req):

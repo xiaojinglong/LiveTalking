@@ -1,6 +1,7 @@
 #!/bin/bash
 PY=/usr/local/miniconda3/envs/py312/bin/python
 export SHERPA_TTS_SID=50  # sid 50 女声
+export AVATAR_NAME=小雅  # 页面显示的主播名
 export IDLE_FRAME_IDX=178  # 无弹幕时固定的待机帧(嘴不动)，-1=循环
 export IDLE_MODE=lip  # 静音待机：lip=保留微动+嘴闭合；static=定格一帧
 
