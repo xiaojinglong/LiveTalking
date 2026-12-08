@@ -7,7 +7,14 @@ build/
 tmp*
 trial*/
 
+# data 目录整体忽略
+# 形象素材（自定义人物 161MB/489 文件）单独存放在私有仓库 LiveTalking-assets，
+# 不随代码仓库分发；恢复方式见 docs 或 git clone 该私有仓库后放回 data/avatars/
 data
+
+# 本地临时备份 / 截图
+.backup/
+
 data_utils/face_tracking/3DMM/*
 data_utils/face_parsing/79999_iter.pth
 
@@ -29,9 +36,6 @@ mediamtx.zip
 mediamtx_server/
 debug_*.sdp
 *.m3u8
-
-# 本地截图调试目录
-.shots/
 
 # 本地截图调试目录
 .shots/
