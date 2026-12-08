@@ -90,9 +90,9 @@ input,textarea{font-family:inherit}
 
 /* ══════════ 布局 ══════════ */
 main{
-  height:calc(100% - 68px);padding:18px 22px 22px;
-  display:grid;grid-template-columns:404px minmax(390px,1fr) 340px;
-  gap:18px;align-items:stretch;max-width:1960px;margin:0 auto;
+  height:calc(100% - 68px);padding:14px;
+  display:grid;grid-template-columns:5fr 3fr 2fr;
+  gap:14px;align-items:stretch;
 }
 
 /* ══════════ 左：直播舞台 ══════════ */
@@ -112,14 +112,24 @@ main{
 .stage-bar .right{font-size:11.5px;color:var(--dim2);font-variant-numeric:tabular-nums}
 
 .screen{
-  flex:1;min-height:0;position:relative;
+  flex:1;min-height:0;position:relative;overflow:hidden;
   display:flex;align-items:center;justify-content:center;
-  background:
-    radial-gradient(120% 80% at 50% 0%,rgba(238,77,45,.10),transparent 55%),
-    radial-gradient(90% 70% at 50% 100%,rgba(80,90,140,.09),transparent 60%),
-    #08080a;
+  background:#070709;
 }
-.screen video{max-width:100%;max-height:100%;object-fit:contain;display:block}
+/* 画面模糊铺底：把竖屏视频两侧的黑边填满 */
+.bgc{
+  position:absolute;inset:0;width:100%;height:100%;z-index:0;
+  filter:blur(56px) brightness(.22) saturate(1.3);
+  transform:scale(1.18);
+}
+.screen.idle .bgc{display:none}
+.screen::after{
+  content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
+  background:
+    linear-gradient(90deg,rgba(0,0,0,.62) 0%,rgba(0,0,0,.05) 26%,rgba(0,0,0,.05) 74%,rgba(0,0,0,.62) 100%),
+    radial-gradient(70% 62% at 50% 50%,transparent 42%,rgba(0,0,0,.5) 100%);
+}
+.screen video{position:relative;z-index:2;max-width:100%;max-height:100%;object-fit:contain;display:block}
 .screen.idle video{opacity:0}
 .placeholder{
   position:absolute;inset:0;z-index:1;
@@ -264,8 +274,9 @@ textarea#script::-webkit-scrollbar-thumb{background:#2c2c33;border-radius:99px}
 .switch input:checked+.track::after{transform:translateX(16px);background:#fff}
 
 .actions{
-  flex:0 0 auto;display:grid;grid-template-columns:1.15fr 1fr 1fr .85fr;gap:9px;padding:0 18px 14px;
+  flex:0 0 auto;display:grid;grid-template-columns:1.15fr 1fr 1fr .85fr;gap:7px;padding:0 18px 14px;
 }
+.actions .btn{padding:0 10px;font-size:12.5px;gap:5px}
 
 .status-strip{
   flex:0 0 auto;margin:0 18px 18px;padding:14px 16px 15px;border-radius:13px;
@@ -328,9 +339,17 @@ kbd{
 .log-empty svg{width:32px;height:32px;opacity:.28;margin-bottom:2px}
 .log-empty em{font-style:normal;font-size:11.5px;color:#55555e;line-height:1.7;max-width:190px}
 
+.summary{
+  flex:0 0 auto;display:grid;grid-template-columns:1fr 1fr 1fr;gap:1px;
+  margin:0 12px 12px;border-radius:10px;overflow:hidden;background:rgba(255,255,255,.055);
+}
+.sitem{background:var(--surface-2);padding:10px 6px;text-align:center}
+.sitem span{display:block;font-size:10.5px;color:var(--dim2);margin-bottom:4px;letter-spacing:.3px}
+.sitem b{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;color:#dcdce3}
+
 /* ══════════ 响应式 ══════════ */
 @media (max-width:1400px){
-  main{grid-template-columns:380px minmax(340px,1fr) 320px;gap:14px;padding:14px}
+  main{grid-template-columns:5fr 3fr 2fr;gap:12px;padding:12px}
   .metric{padding:0 16px}
 }
 @media (max-width:1180px){
@@ -388,6 +407,7 @@ kbd{
         <div class="right" id="resInfo">未连接</div>
       </div>
       <div class="screen idle" id="screen">
+        <canvas class="bgc" id="bgc" width="180" height="320"></canvas>
         <video id="v" autoplay muted playsinline></video>
         <div class="placeholder">
           <div class="ring">
@@ -521,6 +541,11 @@ kbd{
         <span>还没有发送记录</span>
         <em>发送弹幕后，这里会按时间倒序显示</em>
       </div>
+      <div class="summary">
+        <div class="sitem"><span>已发送</span><b id="sumCount">0</b></div>
+        <div class="sitem"><span>本场用时</span><b id="sumDur">0s</b></div>
+        <div class="sitem"><span>平均间隔</span><b id="sumAvg">--</b></div>
+      </div>
     </div>
   </section>
 </main>
@@ -530,6 +555,13 @@ kbd{
 const v = document.getElementById('v');
 const screenEl = document.getElementById('screen');
 let player = null, hls = null, mode = '';
+
+const bgc = document.getElementById('bgc');
+const bctx = bgc.getContext('2d');
+setInterval(() => {
+  if (!v.videoWidth || screenEl.classList.contains('idle')) return;
+  try { bctx.drawImage(v, 0, 0, bgc.width, bgc.height); } catch (e) {}
+}, 250);
 
 function markReady(){
   screenEl.classList.remove('idle');
@@ -626,6 +658,15 @@ function quickSend(e) {
   return false;
 }
 
+let sendCount = 0, firstSendTs = 0;
+
+function refreshSummary(){
+  const dur = firstSendTs ? (Date.now() - firstSendTs) / 1000 : 0;
+  $('sumCount').textContent = sendCount;
+  $('sumDur').textContent = dur < 60 ? Math.round(dur) + 's' : (dur / 60).toFixed(1) + 'm';
+  $('sumAvg').textContent = sendCount > 1 ? (dur / (sendCount - 1)).toFixed(1) + 's' : '--';
+}
+
 function addLog(text, fail, msg) {
   $('logEmpty').style.display = 'none';
   const ul = $('log');
@@ -641,6 +682,11 @@ function addLog(text, fail, msg) {
   ul.insertBefore(li, ul.firstChild);
   while (ul.children.length > 200) ul.removeChild(ul.lastChild);
   $('logCount').textContent = ul.children.length;
+  if (!fail){
+    sendCount++;
+    if (!firstSendTs) firstSendTs = Date.now();
+    refreshSummary();
+  }
 }
 
 /* ══════════ 快捷模板 ══════════ */
@@ -797,6 +843,7 @@ function clearAll(){
   $('log').innerHTML = '';
   $('logCount').textContent = '0';
   $('logEmpty').style.display = '';
+  sendCount = 0; firstSendTs = 0; refreshSummary();
   setStatus('待开始','填入弹幕后点击开始', false);
   $('bar').style.width = '0%';
   $('stNum').textContent = '0 / 0';
