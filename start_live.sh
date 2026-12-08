@@ -9,7 +9,7 @@ sleep 2
 # 2. LiveTalking（必须 max_session=1）
 cd /opt/data/LiveTalking
 nohup "$PY" app.py --transport rtcpush --push_url http://127.0.0.1:8890/live/stream/whip \
-  --model wav2lip --avatar_id wav2lip_avatar_glass_man --batch_size 2 --tts sherpa-onnx \
+  --model wav2lip --avatar_id wav2lip_avatar_lady --batch_size 2 --tts sherpa-onnx \
   --max_session 1 --listenport 8010 > app.log 2>&1 &
 
 # 3. 等流真正就绪再启动转码，避免 RTSP 404 导致 ffmpeg 退出
