@@ -107,9 +107,9 @@ input,textarea{font-family:inherit}
 
 /* ══════════ 布局 ══════════ */
 main{
-  height:calc(100% - 68px);padding:14px;
+  height:calc(100% - 68px);padding:12px;
   display:grid;grid-template-columns:5fr 3fr 2fr;
-  gap:14px;align-items:stretch;
+  gap:12px;align-items:stretch;
 }
 
 /* ── 满屏（剧场）模式：画面独占整屏，侧栏隐藏 ── */
@@ -132,7 +132,7 @@ body.theater .screen.fill video{width:auto;height:100%;max-width:100%;max-height
   box-shadow:inset 0 1px 0 rgba(255,255,255,.045),0 10px 30px -18px rgba(0,0,0,.9);
 }
 .stage-bar{
-  height:42px;flex:0 0 42px;display:flex;align-items:center;justify-content:space-between;
+  height:36px;flex:0 0 36px;display:flex;align-items:center;justify-content:space-between;
   padding:0 14px;border-bottom:1px solid var(--line);background:var(--surface-2);
 }
 .stage-bar .left{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dim)}
@@ -142,13 +142,14 @@ body.theater .screen.fill video{width:auto;height:100%;max-width:100%;max-height
 .screen{
   flex:1;min-height:0;position:relative;overflow:hidden;
   display:flex;align-items:center;justify-content:center;
-  background:#070709;
+  background:
+    radial-gradient(118% 96% at 50% 42%,#202329 0%,#111318 54%,#08090b 100%);
 }
 /* 画面模糊铺底：把竖屏视频两侧的黑边填满 */
 .bgc{
   position:absolute;inset:0;width:100%;height:100%;z-index:0;
   filter:blur(72px) brightness(.62) saturate(1.1);
-  transform:scale(1.2);
+  transform:scale(1.2);opacity:.72;
 }
 .screen.idle .bgc{display:none}
 .screen::after{
@@ -447,9 +448,9 @@ kbd{
       <svg id="icoSound" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6M16 9l6 6"/></svg>
       <span id="soundTxt">开启声音</span>
     </button>
-    <button class="hbtn" id="btnFit" onclick="toggleFit()" title="裁切填满：放大画面去掉两侧黑边">
+    <button class="hbtn" id="btnFit" onclick="toggleFit()" title="放大填满：裁掉两侧黑边放大画面，源分辨率低时会变糊">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
-      <span>裁切填满</span>
+      <span>放大填满</span>
     </button>
     <button class="hbtn" id="btnFull" onclick="toggleFull()" title="满屏观看（隐藏两侧面板，Esc 退出）">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9V5a2 2 0 0 1 2-2h4M21 9V5a2 2 0 0 0-2-2h-4M3 15v4a2 2 0 0 0 2 2h4M21 15v4a2 2 0 0 1-2 2h-4"/></svg>
@@ -743,7 +744,7 @@ function toggleSound(){ setSound(v.muted || v.volume === 0); }
 function toggleFit(){
   const on = screenEl.classList.toggle('fill');
   $('btnFit').classList.toggle('on', on);
-  try { localStorage.setItem('lt_fit', on ? '1' : '0'); } catch(e){}
+  try { localStorage.setItem('lt_fit2', on ? '1' : '0'); } catch(e){}
 }
 
 function toggleFull(){
@@ -776,10 +777,11 @@ document.addEventListener('keydown', e => {
 /* 首次访问恢复偏好；若上次开过声音，本次首个手势自动打开 */
 (function initPrefs(){
   let snd = null, fit = null;
-  try { snd = localStorage.getItem('lt_sound'); fit = localStorage.getItem('lt_fit'); } catch(e){}
+  try { snd = localStorage.getItem('lt_sound'); fit = localStorage.getItem('lt_fit2'); } catch(e){}
   const q = new URLSearchParams(location.search);
-  if (fit === '0' || q.get('fit') === '0'){ screenEl.classList.remove('fill'); }
-  else { screenEl.classList.add('fill'); $('btnFit').classList.add('on'); }
+  /* 默认原始比例（1:1 像素，最清晰）；只有显式选过"放大填满"才裁切 */
+  if (fit === '1' || q.get('fit') === '1'){ screenEl.classList.add('fill'); $('btnFit').classList.add('on'); }
+  else { screenEl.classList.remove('fill'); $('btnFit').classList.remove('on'); }
   if (q.get('theater') === '1'){
     document.body.classList.add('theater');
     $('btnFull').classList.add('on');
