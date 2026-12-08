@@ -341,6 +341,9 @@ class BaseAvatar:
             self.idle_frame_idx = -1
         if self.idle_frame_idx >= 0:
             logger.info(f'静音待机帧固定为 index={self.idle_frame_idx}')
+        # 静音待机模式：static=定格一帧；lip=静音也跑口型推理（保留自然微动+嘴闭合）
+        self.idle_mode = os.environ.get('IDLE_MODE', 'static').strip().lower()
+        logger.info(f'静音待机模式 idle_mode={self.idle_mode}')
         logger.info('start inference')
         while not quit_event.is_set():
             starttime = time.perf_counter()
@@ -361,7 +364,7 @@ class BaseAvatar:
              # 检测状态变化
             current_speaking = not is_all_silence
 
-            if is_all_silence: #全为静音数据，只需要取fullimg，不需要推理
+            if is_all_silence and getattr(self, 'idle_mode', 'static') != 'lip': #静音且非lip：只取fullimg，不推理
                 for i in range(self.batch_size):
                     # 待机：若配置了固定帧则定格（嘴不动），否则沿用原循环
                     if 0 <= getattr(self, 'idle_frame_idx', -1) < length:
@@ -440,7 +443,8 @@ class BaseAvatar:
                 else:
                     combine_frame = target_frame
             else:
-                self.speaking = True
+                # lip 模式下静音也走这里，需按音频类型正确标记是否在说话
+                self.speaking = not (audio_frames[0].type==0 and audio_frames[1].type==0)
                 try:
                     current_frame = self.paste_back_frame(res_frame,idx)
                 except Exception as e:

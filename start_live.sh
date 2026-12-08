@@ -2,6 +2,7 @@
 PY=/usr/local/miniconda3/envs/py312/bin/python
 export SHERPA_TTS_SID=50  # sid 50 女声
 export IDLE_FRAME_IDX=178  # 无弹幕时固定的待机帧(嘴不动)，-1=循环
+export IDLE_MODE=lip  # 静音待机：lip=保留微动+嘴闭合；static=定格一帧
 
 # 1. 流媒体服务器
 cd /opt/data/stream && nohup ./mediamtx mediamtx.yml > mediamtx.log 2>&1 &
