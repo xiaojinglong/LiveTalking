@@ -1,6 +1,7 @@
 #!/bin/bash
 PY=/usr/local/miniconda3/envs/py312/bin/python
-export SHERPA_TTS_SID=95  # sid 95 真人男声
+export SHERPA_TTS_SID=99  # sid 99 女声
+export IDLE_FRAME_IDX=178  # 无弹幕时固定的待机帧(嘴不动)，-1=循环
 
 # 1. 流媒体服务器
 cd /opt/data/stream && nohup ./mediamtx mediamtx.yml > mediamtx.log 2>&1 &

@@ -334,6 +334,13 @@ class BaseAvatar:
         # syncnet_T = 12  # 时间步
         # weight_dtype = torch.float16  # 数据类型
         # infernum = 0
+        # 静音待机帧：-1 表示沿用原始循环行为，>=0 时静音固定在指定帧（嘴不动）
+        try:
+            self.idle_frame_idx = int(os.environ.get('IDLE_FRAME_IDX', '-1'))
+        except (TypeError, ValueError):
+            self.idle_frame_idx = -1
+        if self.idle_frame_idx >= 0:
+            logger.info(f'静音待机帧固定为 index={self.idle_frame_idx}')
         logger.info('start inference')
         while not quit_event.is_set():
             starttime = time.perf_counter()
@@ -356,7 +363,11 @@ class BaseAvatar:
 
             if is_all_silence: #全为静音数据，只需要取fullimg，不需要推理
                 for i in range(self.batch_size):
-                    idx = mirror_index(length, index)
+                    # 待机：若配置了固定帧则定格（嘴不动），否则沿用原循环
+                    if 0 <= getattr(self, 'idle_frame_idx', -1) < length:
+                        idx = self.idle_frame_idx
+                    else:
+                        idx = mirror_index(length, index)
                     self.res_frame_queue.put((None, audio_frames[i*2:i*2+2], idx))
                     index = index + 1
             else:
