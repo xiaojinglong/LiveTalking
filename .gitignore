@@ -16,6 +16,16 @@ pretrained
 .DS_Store
 workspace/log_ngp.txt
 .idea
+.venv/
 models/
 *.log
 dist
+
+# 本地工作区数据，不入库（保留在磁盘，不删除）
+.workbuddy/
+
+# 本地下载的流媒体服务与调试产物，不入库
+mediamtx.zip
+mediamtx_server/
+debug_*.sdp
+*.m3u8

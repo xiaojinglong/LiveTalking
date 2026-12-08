@@ -202,12 +202,24 @@ class RTCManager:
         await pc.setLocalDescription(await pc.createOffer())
 
         async with aiohttp.ClientSession() as session:
-            async with session.post(push_url, data=pc.localDescription.sdp) as response:
+            async with session.post(
+                push_url,
+                data=pc.localDescription.sdp,
+                headers={"Content-Type": "application/sdp"},
+            ) as response:
                 answer_sdp = await response.text()
 
-        await pc.setRemoteDescription(
-            RTCSessionDescription(sdp=answer_sdp, type='answer')
-        )
+        try:
+            await pc.setRemoteDescription(
+                RTCSessionDescription(sdp=answer_sdp, type='answer')
+            )
+        except Exception as e:
+            with open('debug_offer.sdp', 'w', encoding='utf-8') as f:
+                f.write(pc.localDescription.sdp)
+            with open('debug_answer.sdp', 'w', encoding='utf-8') as f:
+                f.write(answer_sdp)
+            logger.error(f"WHIP push handshake failed: {e}; SDP dumped to debug_offer.sdp / debug_answer.sdp")
+            raise
 
     async def shutdown(self):
         """关闭所有 PeerConnection"""

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>数字人直播 - 推流链路演示</title>
+<style>
+body{margin:0;background:#111;color:#eee;font-family:"Microsoft YaHei",sans-serif;text-align:center;padding-top:24px}
+video{width:560px;max-width:94vw;border-radius:12px;background:#000}
+.info{font-size:13px;color:#888;margin-top:12px;line-height:1.8}
+.badge{display:inline-block;background:#c0392b;color:#fff;font-size:12px;padding:2px 10px;border-radius:10px;margin-bottom:10px}
+#state{font-size:12px;color:#5dade2}
+</style>
+</head>
+<body>
+<div class="badge">LIVE</div>
+<h2 style="margin:6px 0;font-weight:500">数字人直播（推流链路）</h2>
+<video id="v" autoplay controls muted playsinline></video>
+<div id="state">连接中…</div>
+<div class="info">
+链路：LiveTalking 数字人 → <b>WebRTC 推流</b> → MediaMTX 流媒体服务器 → <b>WebRTC 拉流</b> → 浏览器<br>
+这就是生产链路的本地版：云GPU数字人 → 推流 → 你们的流媒体 → Shopee<br>
+延迟约 1 秒以内
+</div>
+<script>
+const video = document.getElementById('v');
+const state = document.getElementById('state');
+const WHEP = 'http://127.0.0.1:8889/live/stream/whep';
+
+async function play() {
+  const pc = new RTCPeerConnection();
+  pc.addTransceiver('audio', {direction: 'recvonly'});
+  pc.addTransceiver('video', {direction: 'recvonly'});
+  pc.ontrack = (e) => {
+    if (e.streams[0]) { video.srcObject = e.streams[0]; }
+    else {
+      if (e.track.kind === 'video') { video.srcObject = new MediaStream([e.track]); }
+    }
+    if (e.track.kind === 'video') state.textContent = '已连接，正在播放';
+  };
+  pc.onconnectionstatechange = () => {
+    state.textContent = '状态: ' + pc.connectionState;
+    if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+      state.textContent = '连接断开，3秒后重连…';
+      setTimeout(play, 3000);
+    }
+  };
+  await pc.setLocalDescription(await pc.createOffer());
+  const resp = await fetch(WHEP, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/sdp'},
+    body: pc.localDescription.sdp
+  });
+  const answerSdp = await resp.text();
+  if (answerSdp.trim().startsWith('{')) {   // 返回的是JSON错误
+    state.textContent = '拉流失败: ' + answerSdp;
+    setTimeout(play, 3000);
+    return;
+  }
+  await pc.setRemoteDescription({type: 'answer', sdp: answerSdp});
+}
+play();
+</script>
+</body>
+</html>

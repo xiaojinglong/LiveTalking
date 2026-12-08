@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 直播 · 卖手机专场</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #0d0f14; color: #e8eaf0; min-height: 100vh;
+  }
+  .topbar {
+    display: flex; align-items: center; gap: 16px;
+    padding: 14px 24px; border-bottom: 1px solid #232733; background: #12151d;
+  }
+  .live-badge {
+    background: #e5484d; color: #fff; font-weight: 700; font-size: 13px;
+    padding: 4px 12px; border-radius: 6px; letter-spacing: 1px;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .live-badge .dot { width: 8px; height: 8px; background:#fff; border-radius:50%; animation: blink 1.2s infinite; }
+  @keyframes blink { 50% { opacity: .3; } }
+  .title { font-size: 17px; font-weight: 600; }
+  .ai-tag { font-size: 11px; color:#8b93a7; border:1px solid #3a4052; padding:3px 8px; border-radius:4px; }
+  .spacer { flex: 1; }
+  .stat { font-size: 13px; color: #9aa3b8; }
+  .stat b { color: #e8eaf0; font-variant-numeric: tabular-nums; }
+
+  .layout { display: flex; gap: 24px; padding: 24px; max-width: 1200px; margin: 0 auto; }
+
+  /* 竖屏直播间 */
+  .stage {
+    position: relative; width: 405px; height: 720px; border-radius: 18px;
+    overflow: hidden; background: #000; flex-shrink: 0;
+    box-shadow: 0 12px 40px rgba(0,0,0,.5);
+  }
+  .stage video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .stage audio { display: none; }
+  .stage .ai-watermark {
+    position: absolute; top: 14px; left: 14px; font-size: 11px;
+    background: rgba(0,0,0,.55); color:#fff; padding: 4px 10px; border-radius: 4px;
+    backdrop-filter: blur(4px);
+  }
+  .product-card {
+    position: absolute; left: 14px; right: 14px; bottom: 96px;
+    background: linear-gradient(135deg, rgba(30,35,48,.92), rgba(20,24,34,.92));
+    border: 1px solid #3a4052; border-radius: 12px; padding: 12px 14px;
+    backdrop-filter: blur(8px);
+  }
+  .product-card .pname { font-size: 15px; font-weight: 700; }
+  .product-card .pprice { color: #ff5a5f; font-size: 20px; font-weight: 800; margin-top: 4px; }
+  .product-card .pprice small { font-size: 12px; color:#ff9a9d; font-weight:500; }
+  .product-card .ptag { display:inline-block; font-size:11px; color:#ffcf5a; border:1px solid #6b5a20; background:#2a2410; padding:2px 7px; border-radius:4px; margin-top:6px;}
+  .subtitle {
+    position: absolute; left: 14px; right: 14px; bottom: 16px;
+    text-align: center; font-size: 15px; line-height: 1.5; color: #fff;
+    text-shadow: 0 2px 6px #000, 0 0 3px #000; min-height: 44px;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  /* 右侧控制台 */
+  .panel { flex: 1; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .card { background: #161a23; border: 1px solid #232833; border-radius: 14px; padding: 18px; }
+  .card h3 { font-size: 14px; color: #9aa3b8; font-weight: 500; margin-bottom: 14px; display:flex; align-items:center; gap:8px;}
+  .card h3 .stage-chip { font-size:11px; background:#243049; color:#7fb0ff; padding:2px 9px; border-radius:12px;}
+
+  .script-list { max-height: 300px; overflow-y: auto; padding-right: 6px; }
+  .script-item {
+    display: flex; gap: 10px; padding: 9px 10px; border-radius: 8px; margin-bottom: 6px;
+    color: #7d869b; font-size: 13px; line-height: 1.45; transition: .2s;
+  }
+  .script-item .idx { flex-shrink:0; width:22px; height:22px; border-radius:50%; background:#232833; color:#8b93a7; font-size:11px; display:flex; align-items:center; justify-content:center;}
+  .script-item.done { color:#596175; }
+  .script-item.done .idx { background:#1c3a2a; color:#5fd39a; }
+  .script-item.active { background:#1e2635; color:#e8eaf0; border:1px solid #2f3d57; }
+  .script-item.active .idx { background:#2f6bff; color:#fff; }
+  .script-item .st { flex-shrink:0; font-size:11px; color:#5a6b8c; width:34px; padding-top:3px;}
+
+  .controls { display:flex; gap:10px; flex-wrap:wrap; }
+  button {
+    font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+    padding: 10px 18px; border-radius: 8px; border: none; transition: .15s;
+  }
+  .btn-primary { background:#2f6bff; color:#fff; }
+  .btn-primary:hover { background:#4a80ff; }
+  .btn-ghost { background:#232833; color:#c7cede; }
+  .btn-ghost:hover { background:#2e3543; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  .progress-wrap { margin-top: 14px; }
+  .progress-bar { height: 6px; background:#232833; border-radius:3px; overflow:hidden; }
+  .progress-bar .fill { height:100%; width:0; background:linear-gradient(90deg,#2f6bff,#5fd3ff); transition:width .3s; }
+  .progress-txt { font-size:12px; color:#7d869b; margin-top:8px; display:flex; justify-content:space-between;}
+  .status-line { font-size:12px; color:#5fd39a; margin-top:10px; }
+  .status-line.warn { color:#ffb45a; }
+  .hint { font-size:11px; color:#5c6478; line-height:1.5; margin-top:12px;}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <span class="live-badge"><span class="dot"></span>LIVE</span>
+  <span class="title">星曜 X90 Pro · 官方直播间</span>
+  <span class="ai-tag">AI 数字人直播</span>
+  <span class="spacer"></span>
+  <span class="stat">时长 <b id="duration">00:00</b></span>
+  <span class="stat">在线 <b id="viewers">1,286</b></span>
+</div>
+
+<div class="layout">
+  <div class="stage">
+    <video id="video" autoplay playsinline muted></video>
+    <audio id="audio" autoplay></audio>
+    <div class="ai-watermark">AI 生成内容 · 数字人主播</div>
+    <div class="product-card">
+      <div class="pname">星曜 X90 Pro 旗舰手机</div>
+      <div class="pprice">¥ <span id="price">爆款价见小黄车</span> <small>限时优惠</small></div>
+      <div class="ptag" id="ptag">官方正品 · 全国联保</div>
+    </div>
+    <div class="subtitle" id="subtitle">正在连接数字人主播…</div>
+  </div>
+
+  <div class="panel">
+    <div class="card">
+      <h3>直播流程 <span class="stage-chip" id="curStage">待连接</span></h3>
+      <div class="script-list" id="scriptList"></div>
+    </div>
+    <div class="card">
+      <h3>直播控制</h3>
+      <div class="controls">
+        <button class="btn-primary" id="btnStart">开始自动直播</button>
+        <button class="btn-ghost" id="btnPause" disabled>暂停</button>
+        <button class="btn-ghost" id="btnRestart" disabled>重新开始</button>
+      </div>
+      <div class="progress-wrap">
+        <div class="progress-bar"><div class="fill" id="progressFill"></div></div>
+        <div class="progress-txt"><span id="progressTxt">进度 0 / 0</span><span id="loopTxt">循环模式：开</span></div>
+      </div>
+      <div class="status-line" id="statusLine">点击下方「开始自动直播」</div>
+      <div class="hint">这是真实的实时直播流程：浏览器通过 WebRTC 连接数字人，话术实时送入，声音和口型实时生成后推回浏览器播放——不是录播视频。当前为 CPU 推理，帧率较低属正常现象。</div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ─── 卖手机直播话术 ───────────────────────────────────────
+const SCRIPT = [
+  {stage:"开场", text:"欢迎刚进来的朋友，新来的点个关注不迷路。今天直播间只讲一款机器——星曜 X90 Pro，全程有福利，别急着走。"},
+  {stage:"开场", text:"先把想要的扣在公屏上，想看价格的扣一，想看拍照的扣二。我把大家问得最多的几个问题，今天一次性讲清楚。"},
+  {stage:"外观", text:"先给大家看一下手感。这台机器拿在手里第一个感觉就是轻，机身做了磨砂处理，不沾指纹，握持很舒服。"},
+  {stage:"外观", text:"这个颜色是今天主推的星空蓝，光线下面会有一点点渐变的效果，实物比镜头里更好看。"},
+  {stage:"屏幕", text:"正面是一块 6.7 英寸的曲面屏，支持 120 赫兹高刷，滑起来非常顺。不管是刷视频还是打游戏，眼睛看着都很舒服。"},
+  {stage:"屏幕", text:"而且它做了护眼调光，晚上关了灯躺床上看手机，眼睛不会那么累。这一条对我们每天刷手机的人特别重要。"},
+  {stage:"影像", text:"接下来是大家最关心的拍照。后置是五千万像素的主摄，带光学防抖，白天拍出来的照片细节很丰富。"},
+  {stage:"影像", text:"夜景我再强调一下，它这个夜景模式不用你调参数，直接按快门，成片就很稳。拍人像的背景虚化也很自然。"},
+  {stage:"性能", text:"性能方面，旗舰级处理器，日常使用绝对流畅，多开几个应用也不卡。玩主流游戏开高画质，帧率很稳定。"},
+  {stage:"性能", text:"散热也做了，长时间玩游戏机身不会烫手。有朋友问发热，这个大家可以放心，我们实测过。"},
+  {stage:"续航", text:"电池是五千毫安时，正常用一天完全没问题。充电是 67 瓦快充，早上起来充一会儿，撑一整天。"},
+  {stage:"价格", text:"好了，说了这么多，大家最关心的价格。今天直播间不是官网价，直接给到大家一个地板价，具体价格看下方小黄车。"},
+  {stage:"催单", text:"库存真的不多，这一波是限量的。想要的现在就下单，拍下就优先发货，售完这一批就恢复原价了。"},
+  {stage:"答疑", text:"我看到公屏有朋友问保修，官方渠道全新正品，全国联保，大家可以放心。"},
+  {stage:"答疑", text:"还有问什么时候发货的，今天下单的，我们这边 48 小时内就安排发出，急用的朋友早点拍。"},
+  {stage:"收尾", text:"还没下单的朋友抓紧了，机会就这一次。想要的扣想要，我看看还有多少朋友没拍到。"},
+  {stage:"收尾", text:"感谢大家今天的陪伴，下单的记得关注店铺，后续有活动第一时间通知大家。我们下一场直播不见不散。"}
+];
+
+const AVATAR = new URLSearchParams(location.search).get('avatar') || 'wav2lip_avatar_glass_man';
+
+let pc = null, sessionid = null, dc = null;
+let running = false, paused = false, loop = true;
+let index = 0, startTime = 0, timer = null;
+const speaker = window.speechSynthesis;
+
+// 渲染话术列表
+const listEl = document.getElementById('scriptList');
+SCRIPT.forEach((s, i) => {
+  const div = document.createElement('div');
+  div.className = 'script-item'; div.id = 'line-' + i;
+  div.innerHTML = `<span class="idx">${i+1}</span><span class="st">${s.stage}</span><span>${s.text}</span>`;
+  listEl.appendChild(div);
+});
+document.getElementById('progressTxt').textContent = `进度 0 / ${SCRIPT.length}`;
+
+function setStatus(msg, warn=false){
+  const el = document.getElementById('statusLine');
+  el.textContent = msg; el.className = 'status-line' + (warn?' warn':'');
+}
+function highlight(i){
+  document.querySelectorAll('.script-item').forEach(e=>e.classList.remove('active'));
+  document.querySelectorAll('.script-item').forEach((e,idx)=>{ if(idx<i) e.classList.add('done'); });
+  const cur = document.getElementById('line-'+i);
+  if(cur){ cur.classList.add('active'); cur.scrollIntoView({block:'nearest',behavior:'smooth'}); }
+  document.getElementById('progressFill').style.width = ((i+1)/SCRIPT.length*100)+'%';
+  document.getElementById('progressTxt').textContent = `进度 ${i+1} / ${SCRIPT.length}`;
+  document.getElementById('curStage').textContent = SCRIPT[i].stage;
+  document.getElementById('subtitle').textContent = SCRIPT[i].text;
+}
+
+function startClock(){ startTime = Date.now(); clearInterval(timer);
+  timer = setInterval(()=>{
+    const s = Math.floor((Date.now()-startTime)/1000);
+    document.getElementById('duration').textContent =
+      String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
+    document.getElementById('viewers').textContent = (1200 + Math.floor(Math.random()*180)).toLocaleString();
+  },1000);
+}
+
+async function connect(){
+  setStatus('正在建立 WebRTC 连接…');
+  pc = new RTCPeerConnection({sdpSemantics:'unified-plan'});
+  pc.addTransceiver('video',{direction:'recvonly'});
+  pc.addTransceiver('audio',{direction:'recvonly'});
+  pc.addEventListener('track', evt=>{
+    const stream = evt.streams[0];
+    if(evt.track.kind==='video') document.getElementById('video').srcObject = stream;
+    else { const a=document.getElementById('audio'); a.srcObject=stream; a.play().catch(()=>{}); }
+  });
+  dc = pc.createDataChannel('chat');
+  dc.addEventListener('message', evt=>{
+    try { const d = JSON.parse(evt.data);
+      if(d.status==='start' && d.from!=='user' && d.text) document.getElementById('subtitle').textContent = d.text;
+    }catch(e){}
+  });
+  await pc.setLocalDescription(await pc.createOffer());
+  // 等 ICE 收集完成
+  await new Promise(res=>{
+    if(pc.iceGatheringState==='complete') return res();
+    const chk=()=>{ if(pc.iceGatheringState==='complete'){pc.removeEventListener('icegatheringstatechange',chk);res();}};
+    pc.addEventListener('icegatheringstatechange',chk);
+  });
+  const r = await fetch('/offer',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({sdp:pc.localDescription.sdp,type:pc.localDescription.type,avatar:AVATAR})});
+  const ans = await r.json();
+  if(ans.code && ans.code!==0) throw new Error(ans.msg||'建链失败');
+  if(!ans.sdp) throw new Error('服务端未返回 SDP');
+  sessionid = ans.sessionid;
+  await pc.setRemoteDescription(new RTCSessionDescription({type:'answer',sdp:ans.sdp}));
+  document.getElementById('video').play().catch(()=>{});
+  setStatus('已连接数字人，正在进入直播…');
+}
+
+function speak(text){
+  return fetch('/human',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({text,type:'echo',interrupt:true,sessionid:String(sessionid)})});
+}
+async function isSpeaking(){
+  const r = await fetch('/is_speaking',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({sessionid:String(sessionid)})});
+  const d = await r.json(); return !!d.data;
+}
+const sleep = ms=>new Promise(r=>setTimeout(r,ms));
+
+async function waitLineDone(timeoutMs=90000){
+  const t0=Date.now(); let started=false, idle=0;
+  while(Date.now()-t0<timeoutMs){
+    if(!running||paused) return false;
+    const sp = await isSpeaking();
+    if(sp){ started=true; idle=0; }
+    else{
+      if(started){ idle++; if(idle>=4) return true; }
+      else { idle++; if(idle>40) return true; } // 20s没开口容错
+    }
+    await sleep(500);
+  }
+  return true;
+}
+
+async function runLoop(){
+  while(running){
+    if(paused){ await sleep(400); continue; }
+    if(index>=SCRIPT.length){
+      if(!loop){ setStatus('本轮播报完成'); document.getElementById('btnStart').disabled=false; running=false; break; }
+      setStatus('本轮完成，即将循环下一轮…');
+      await sleep(3000);
+      index=0;
+      document.querySelectorAll('.script-item').forEach(e=>e.classList.remove('done','active'));
+    }
+    const line = SCRIPT[index];
+    highlight(index);
+    setStatus(`正在播报：${line.stage}`);
+    await speak(line.text);
+    const done = await waitLineDone();
+    if(done){ index++; await sleep(700); }
+  }
+}
+
+document.getElementById('btnStart').onclick = async ()=>{
+  try{
+    await connect();
+    running=true; paused=false; startClock();
+    document.getElementById('btnStart').disabled=true;
+    document.getElementById('btnPause').disabled=false;
+    document.getElementById('btnRestart').disabled=false;
+    runLoop();
+  }catch(e){ setStatus('连接失败：'+e.message, true); }
+};
+document.getElementById('btnPause').onclick = ()=>{
+  paused=!paused;
+  document.getElementById('btnPause').textContent = paused?'继续':'暂停';
+  setStatus(paused?'已暂停':'继续直播');
+  if(paused && speaker) speaker.cancel();
+};
+document.getElementById('btnRestart').onclick = ()=>{
+  index=0; paused=false; startClock();
+  document.querySelectorAll('.script-item').forEach(e=>e.classList.remove('done','active'));
+  setStatus('已从头开始');
+};
+window.addEventListener('beforeunload',()=>{ running=false; if(pc) pc.close(); });
+</script>
+</body>
+</html>
