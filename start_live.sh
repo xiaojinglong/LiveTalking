@@ -1,5 +1,6 @@
 #!/bin/bash
 PY=/usr/local/miniconda3/envs/py312/bin/python
+export SHERPA_TTS_SID=95  # sid 95 真人男声
 
 # 1. 流媒体服务器
 cd /opt/data/stream && nohup ./mediamtx mediamtx.yml > mediamtx.log 2>&1 &
