@@ -231,6 +231,10 @@ body.theater .exit-full{display:inline-flex}
 .quick input:focus{border-color:rgba(238,77,45,.6);background:rgba(22,22,26,.9);box-shadow:0 0 0 3px rgba(238,77,45,.14)}
 .quick .btn{height:44px}
 .dock-pills .pill{background:rgba(16,16,20,.6);backdrop-filter:blur(12px);border-color:rgba(255,255,255,.13)}
+.pill-act{cursor:pointer;transition:.15s;color:#cfcfd8}
+.pill-act:hover{background:rgba(238,77,45,.16);border-color:rgba(238,77,45,.4);color:#ff9b7d}
+.pill-act svg{color:inherit}
+.pill-act.mute{color:var(--warn);border-color:rgba(245,184,61,.42);background:rgba(245,184,61,.1)}
 
 /* ══════════ 按钮 ══════════ */
 .btn{
@@ -486,6 +490,10 @@ kbd{
         <!-- 画面内浮层：状态 + 单条快发 -->
         <div class="stage-dock">
           <div class="dock-pills">
+            <button type="button" class="pill pill-act" id="dockSound" onclick="toggleSound()" title="点一下切换声音">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+              <span id="dockSoundTxt">有声音</span>
+            </button>
             <span class="pill">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>
               主播 <b>__NAME__</b>
@@ -620,9 +628,59 @@ kbd{
 
 <script>
 /* ══════════ 播放器 ══════════ */
+const $ = id => document.getElementById(id);
 const v = document.getElementById('v');
 const screenEl = document.getElementById('screen');
 let player = null, hls = null, mode = '';
+let wantSound = false;            // 用户"想要声音"的意图，与 video.muted 解耦
+let _retryTimer = null, _retryCount = 0;
+
+const ICON_SND_ON  = '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.7 5.3a9 9 0 0 1 0 13.4"/>';
+const ICON_SND_OFF = '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6M16 9l6 6"/>';
+
+function paintSound(){
+  const on = !v.muted && v.volume > 0;
+  const b = $('btnSound');
+  if (!b) return;
+  $('icoSound').innerHTML = on ? ICON_SND_ON : ICON_SND_OFF;
+  $('soundTxt').textContent = on ? '声音已开' : '开启声音';
+  b.classList.toggle('mute', !on);
+  b.classList.toggle('on', on);
+  const d = $('dockSound');
+  if (d){
+    d.classList.toggle('mute', !on);
+    $('dockSoundTxt').textContent = on ? '有声音' : '已静音';
+  }
+}
+
+/* 把"想要声音"的意图压回元素；重连、重建通道、被浏览器重置后都要再调一次 */
+function applySound(){
+  if (wantSound){
+    if (v.muted) v.muted = false;
+    if (v.volume < 1) v.volume = 1;
+  } else if (!v.muted){
+    v.muted = true;
+  }
+  paintSound();
+}
+
+function ensurePlaying(){
+  applySound();
+  if (v.paused) v.play().catch(() => {});
+}
+
+function setSound(on){
+  wantSound = !!on;
+  applySound();
+  if (wantSound && v.paused) v.play().catch(() => {});
+  try { localStorage.setItem('lt_sound', wantSound ? '1' : '0'); } catch(e){}
+}
+function toggleSound(){ setSound(!wantSound); }
+
+/* 元素状态被外部改掉（静音策略、媒体重建、切后台回来）时立刻纠正 */
+['loadeddata','playing','pause','emptied','waiting','volumechange'].forEach(ev =>
+  v.addEventListener(ev, () => { if (wantSound && (v.muted || v.volume === 0)) applySound(); })
+);
 
 const bgc = document.getElementById('bgc');
 const bctx = bgc.getContext('2d');
@@ -635,34 +693,62 @@ function paintBg(){
   const cw = Math.max(2, Math.round(r.width / 2.5));
   const ch = Math.max(2, Math.round(r.height / 2.5));
   if (bgc.width !== cw || bgc.height !== ch){ bgc.width = cw; bgc.height = ch; }
-  const s = Math.max(cw / vw, ch / vh);
-  const dw = vw * s, dh = vh * s;
+  const sc = Math.max(cw / vw, ch / vh);
+  const dw = vw * sc, dh = vh * sc;
   try { bctx.drawImage(v, (cw - dw) / 2, (ch - dh) / 2, dw, dh); } catch (e) {}
 }
 setInterval(paintBg, 400);
 
 function markReady(){
+  _retryCount = 0;
   screenEl.classList.remove('idle');
   const w = v.videoWidth, h = v.videoHeight;
-  document.getElementById('resInfo').textContent = w ? (w + ' × ' + h) : '未连接';
+  const el = document.getElementById('resInfo');
+  if (el) el.textContent = w ? (w + ' × ' + h) : '未连接';
+  applySound();
 }
 v.addEventListener('loadeddata', markReady);
 v.addEventListener('playing', markReady);
 
-if (window.flvjs && flvjs.isSupported()) {
-  player = flvjs.createPlayer(
-    { type:'flv', url:'/flv/live/stream', isLive:true, hasAudio:true, hasVideo:true },
-    { enableStashBuffer:false, stashInitialSize:128, lazyLoad:false, enableWorker:false,
-      fixAudioTimestampGap:true, autoCleanupSourceBuffer:true }
-  );
-  player.attachMediaElement(v);
-  player.load();
-  v.play().catch(()=>{});
-  window.__flvPlayer = player;
-  mode = 'HTTP-FLV';
-  player.on(flvjs.Events.ERROR, () => { if (!hls) startHls(); });
-} else {
-  startHls();
+/* ── 通道管理：断流自动重建，声音意图全程保持 ── */
+function teardown(){
+  try { if (player){ player.pause(); player.unload(); player.detachMediaElement(); player.destroy(); } } catch(e){}
+  player = null; window.__flvPlayer = null;
+  try { if (hls){ hls.destroy(); } } catch(e){}
+  hls = null; window.__hls = null;
+}
+
+function recoverPlayback(){
+  teardown();
+  _retryCount++;
+  screenEl.classList.add('idle');
+  if (_retryCount > 5) startHls(); else startFlv();
+  setTimeout(ensurePlaying, 700);
+}
+
+function scheduleRecover(){
+  if (_retryTimer) return;
+  const wait = Math.min(8000, 700 * Math.max(1, _retryCount));
+  _retryTimer = setTimeout(() => { _retryTimer = null; recoverPlayback(); }, wait);
+}
+
+function startFlv(){
+  if (!window.flvjs || !flvjs.isSupported()) { startHls(); return; }
+  try {
+    player = flvjs.createPlayer(
+      { type:'flv', url:'/flv/live/stream', isLive:true, hasAudio:true, hasVideo:true },
+      { enableStashBuffer:false, stashInitialSize:128, lazyLoad:false, enableWorker:false,
+        fixAudioTimestampGap:true, autoCleanupSourceBuffer:true }
+    );
+    player.attachMediaElement(v);
+    player.load();
+    window.__flvPlayer = player;
+    mode = 'HTTP-FLV';
+    player.on(flvjs.Events.ERROR, scheduleRecover);
+    ensurePlaying();
+  } catch (e) {
+    scheduleRecover();
+  }
 }
 
 function startHls() {
@@ -670,10 +756,13 @@ function startHls() {
   hls = new window.Hls({ lowLatencyMode:true, backBufferLength:5, liveSyncDurationCount:1, maxLiveSyncPlaybackRate:2 });
   hls.loadSource('/live/h264/index.m3u8');
   hls.attachMedia(v);
-  hls.on(window.Hls.Events.MANIFEST_PARSED, () => v.play().catch(()=>{}));
+  hls.on(window.Hls.Events.MANIFEST_PARSED, ensurePlaying);
+  hls.on(window.Hls.Events.ERROR, (evt, data) => { if (data && data.fatal) scheduleRecover(); });
   window.__hls = hls;
   mode = 'HLS 备用';
 }
+
+startFlv();
 
 /* ══════════ 状态轮询 ══════════ */
 async function pollStatus() {
@@ -718,29 +807,7 @@ async function pollStatus() {
 setInterval(pollStatus, 700);
 pollStatus();
 
-/* ══════════ 声音 / 满屏 / 裁切 ══════════ */
-const $ = id => document.getElementById(id);
-const ICON_SND_ON  = '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.7 5.3a9 9 0 0 1 0 13.4"/>';
-const ICON_SND_OFF = '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6M16 9l6 6"/>';
-
-function paintSound(){
-  const on = !v.muted && v.volume > 0;
-  const b = $('btnSound');
-  $('icoSound').innerHTML = on ? ICON_SND_ON : ICON_SND_OFF;
-  $('soundTxt').textContent = on ? '声音已开' : '开启声音';
-  b.classList.toggle('mute', !on);
-  b.classList.toggle('on', on);
-}
-
-function setSound(on){
-  v.muted = !on;
-  v.volume = on ? 1 : 0;
-  if (on) v.play().catch(()=>{});
-  paintSound();
-  try { localStorage.setItem('lt_sound', on ? '1' : '0'); } catch(e){}
-}
-function toggleSound(){ setSound(v.muted || v.volume === 0); }
-
+/* ══════════ 满屏 / 裁切（声音相关在播放器段） ══════════ */
 function toggleFit(){
   const on = screenEl.classList.toggle('fill');
   $('btnFit').classList.toggle('on', on);
@@ -787,11 +854,40 @@ document.addEventListener('keydown', e => {
     $('btnFull').classList.add('on');
   }
   if (snd === '1'){
-    const once = () => { setSound(true); document.removeEventListener('pointerdown', once); };
+    /* 上次开着声音：立刻恢复（浏览器可能拒绝自动播放），并在首次点击时兜底拉起 */
+    wantSound = true;
+    applySound();
+    v.play().catch(() => {});
+    const once = () => {
+      wantSound = true; applySound();
+      if (v.paused) v.play().catch(() => {});
+      document.removeEventListener('pointerdown', once);
+    };
     document.addEventListener('pointerdown', once, { once:true });
+  } else {
+    wantSound = false;
+    applySound();
   }
-  paintSound();
-  /* 自检模式 ?diag=1：把音视频解码字节数写进标题，供命令行核验 */
+  /* 切回前台：浏览器常在后台暂停媒体，回来立刻拉起 */
+document.addEventListener('visibilitychange', () => { if (!document.hidden) ensurePlaying(); });
+window.addEventListener('pageshow', () => ensurePlaying());
+
+/* 声音看门狗：已开声音但解码字节长时间不推进 → 通道卡死，自动重建 */
+let _aBytes = 0, _aGrowTs = Date.now();
+setInterval(() => {
+  const b = v.webkitAudioDecodedByteCount || 0;
+  if (!wantSound){ _aBytes = b; _aGrowTs = Date.now(); return; }
+  if (b > _aBytes){ _aBytes = b; _aGrowTs = Date.now(); return; }
+  if (document.hidden) return;
+  if (v.paused){ ensurePlaying(); return; }
+  if (screenEl.classList.contains('idle')) return;
+  if (Date.now() - _aGrowTs > 15000){
+    _aGrowTs = Date.now();
+    scheduleRecover();
+  }
+}, 3000);
+
+/* 自检模式 ?diag=1：把音视频解码字节数写进标题，供命令行核验 */
   if (q.get('diag') === '1'){
     setSound(true);
     setInterval(() => {
