@@ -49,10 +49,14 @@ function startHls(){
 async function updateLatency(){
   try{
     const s=await (await fetch('/flv/status')).json();
-    const pos=player?player.currentTime:(hls?hls.latency:0);
-    const latency=hls?hls.latency:(s.now-s.latest_video_recv_time)+(s.latest_video_pts/1000-pos);
     const el=document.getElementById('latency');
-    if(el&&isFinite(latency))el.textContent=`播放延迟 ${Math.max(0,latency).toFixed(2)}s · 目标 &lt;2s`;
+    if(!el)return;
+    if(hls){el.textContent=`播放延迟 ${hls.latency.toFixed(2)}s · HLS备用`;return;}
+    // 真实延迟 = 最新帧到服务端的年龄 + 播放器前方缓冲量
+    const age=s.now-s.latest_video_recv_time;
+    const ahead=v.buffered.length?Math.max(0,v.buffered.end(v.buffered.length-1)-v.currentTime):0;
+    const latency=age+ahead;
+    if(isFinite(latency))el.textContent=`播放延迟 ${latency.toFixed(2)}s · 目标 &lt;2s`;
   }catch(e){}
 }
 setInterval(updateLatency,500);
