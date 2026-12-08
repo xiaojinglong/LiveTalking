@@ -722,7 +722,9 @@ function recoverPlayback(){
   teardown();
   _retryCount++;
   screenEl.classList.add('idle');
-  if (_retryCount > 5) startHls(); else startFlv();
+  /* HLS 备用链路不可靠：LiveTalking 推的是 VP8，经 RTSP 中途接入拿不到关键帧，
+     转码出来的 HLS 一直丢帧花屏。这里始终重建 FLV 主通道，重试间隔自动递增。 */
+  startFlv();
   setTimeout(ensurePlaying, 700);
 }
 
@@ -776,17 +778,18 @@ async function pollStatus() {
 
     mCli.textContent = s.clients != null ? s.clients : '--';
 
-    let lat = null;
+    let lat = null, age = 0, ahead = 0;
     if (hls && !player) {
       lat = hls.latency;
     } else if (s.latest_video_recv_time) {
-      const age = s.now - s.latest_video_recv_time;
-      const ahead = v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length-1) - v.currentTime) : 0;
+      age = s.now - s.latest_video_recv_time;
+      ahead = v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length-1) - v.currentTime) : 0;
       lat = age + ahead;
     }
 
     if (lat != null && isFinite(lat)) {
       mLat.textContent = lat.toFixed(2) + 's';
+      mLat.title = '播放缓冲 ' + ahead.toFixed(2) + 's + 流延迟 ' + age.toFixed(2) + 's';
       mLat.className = lat < 2 ? 'ok' : (lat < 4 ? 'warn' : 'bad');
       chip.classList.toggle('warn', lat >= 2 && lat < 4);
       chip.classList.toggle('bad', lat >= 4);
@@ -872,6 +875,20 @@ document.addEventListener('keydown', e => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) ensurePlaying(); });
 window.addEventListener('pageshow', () => ensurePlaying());
 
+/* 追帧：MSE 缓冲会越积越大，超过阈值就把播放点往前跳，把延迟压回去 */
+let _chasing = false;
+setInterval(() => {
+  if (v.paused || !v.buffered.length || document.hidden) return;
+  const end = v.buffered.end(v.buffered.length - 1);
+  const ahead = end - v.currentTime;
+  if (ahead > 0.9){
+    try { v.currentTime = end - 0.25; } catch (e) {}
+    _chasing = true;
+  } else if (_chasing && ahead < 0.4){
+    _chasing = false;
+  }
+}, 1000);
+
 /* 声音看门狗：已开声音但解码字节长时间不推进 → 通道卡死，自动重建 */
 let _aBytes = 0, _aGrowTs = Date.now();
 setInterval(() => {
@@ -891,9 +908,11 @@ setInterval(() => {
   if (q.get('diag') === '1'){
     setSound(true);
     setInterval(() => {
+      const _end = v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0;
       document.title = 'A=' + (v.webkitAudioDecodedByteCount || 0)
                      + ' V=' + (v.webkitVideoDecodedByteCount || 0)
-                     + ' M=' + (v.muted ? 1 : 0);
+                     + ' M=' + (v.muted ? 1 : 0)
+                     + ' AH=' + (v.currentTime ? (_end - v.currentTime).toFixed(2) : '0');
     }, 700);
   }
 })();
@@ -1224,6 +1243,13 @@ class FLVParser:
         return bytes(self.header) + b"".join(self.recent)
 
 
+# 转码码率：默认 1000k。人像画面变化小，1Mbps 足够清晰；
+# 带宽吃紧（SSH 隧道 / 弱网）时可调低到 700k，画质优先可到 2000k。
+FLV_BITRATE = os.getenv("FLV_BITRATE", "1000k")
+FLV_MAXRATE = os.getenv("FLV_MAXRATE", "1200k")
+FLV_BUFSIZE = os.getenv("FLV_BUFSIZE", "1400k")
+
+
 class FLVBroadcaster:
     """从 LiveTalking RTSP 流转出 FLV，并向多个浏览器客户端广播。"""
 
@@ -1245,11 +1271,15 @@ class FLVBroadcaster:
     async def _run(self):
         cmd = [
             "/usr/bin/ffmpeg", "-loglevel", "warning",
-            "-rtsp_transport", "tcp", "-fflags", "nobuffer", "-flags", "low_delay",
+            "-rtsp_transport", "tcp",
+            "-fflags", "nobuffer", "-flags", "low_delay",
             "-i", "rtsp://127.0.0.1:8556/live/stream",
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-b:v", "2500k", "-r", "25", "-g", "25", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+            "-b:v", FLV_BITRATE, "-maxrate", FLV_MAXRATE, "-bufsize", FLV_BUFSIZE,
+            "-x264-params", "keyint=25:min-keyint=25:scenecut=0:rc-lookahead=0:sync-lookahead=0:bframes=0",
+            "-r", "25", "-g", "25", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-ac", "2",
+            "-flush_packets", "1",
             "-f", "flv", "pipe:1",
         ]
         while True:

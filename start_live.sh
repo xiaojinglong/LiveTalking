@@ -25,14 +25,20 @@ for i in $(seq 1 40); do
   sleep 1
 done
 
-# 4. 转码 H264+AAC
-nohup /usr/bin/ffmpeg -loglevel warning -rtsp_transport tcp -fflags nobuffer -flags low_delay \
-  -i rtsp://127.0.0.1:8556/live/stream \
-  -c:v libx264 -preset ultrafast -tune zerolatency -b:v 2500k -r 25 -g 25 -pix_fmt yuv420p \
-  -c:a aac -b:a 128k -ar 44100 -ac 2 \
-  -f flv rtmp://127.0.0.1:1936/live/h264 > ffmpeg.log 2>&1 &
+# 4. 【已停用】HLS 备用转码链
+#    原因：LiveTalking 推的是 VP8，经 mediamtx 转 RTSP 后，中途接入的 reader 拿不到关键帧，
+#    转出来的 H264/HLS 一直 "Discarding interframe without a prior keyframe" 花屏丢帧，
+#    且额外吃掉一路 x264 编码 + 一路 RTSP 分发。FLV 主通道已能自愈，故不再需要。
+#    如确需 HLS，把下面几行取消注释，并接受它的花屏问题。
+# nohup /usr/bin/ffmpeg -loglevel warning -rtsp_transport tcp -fflags nobuffer -flags low_delay \
+#   -i rtsp://127.0.0.1:8556/live/stream \
+#   -c:v libx264 -preset ultrafast -tune zerolatency -b:v 1000k -maxrate 1200k -bufsize 1400k \
+#   -x264-params keyint=25:min-keyint=25:scenecut=0:rc-lookahead=0:sync-lookahead=0:bframes=0 \
+#   -r 25 -g 25 -pix_fmt yuv420p \
+#   -c:a aac -b:a 96k -ar 44100 -ac 2 \
+#   -f flv rtmp://127.0.0.1:1936/live/h264 > ffmpeg.log 2>&1 &
 
 # 5. 8186 网页代理（播放 + 弹幕）
 nohup "$PY" proxy.py > proxy.log 2>&1 &
 
-echo "已启动：mediamtx + app.py(max_session=1) + ffmpeg + proxy.py"
+echo "已启动：mediamtx + app.py(max_session=1) + proxy.py（含 FLV 转码）"
