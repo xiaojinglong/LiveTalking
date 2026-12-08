@@ -11,214 +11,469 @@ PLAYER = r'''<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>数字人直播控制台</title>
+<title>数字人直播台</title>
 <script src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <style>
 :root{
-  --bg:#0b0e14; --panel:#111725; --card:#151d2c; --card2:#1a2334;
-  --line:#232d40; --txt:#e8eef7; --dim:#8794a8; --dim2:#5f6b80;
-  --accent:#ff2d55; --accent2:#ff5c7a; --ok:#22c55e; --warn:#f59e0b; --blue:#3b82f6;
-  --radius:14px;
+  --bg:#0a0a0c;
+  --surface:#121215;
+  --surface-2:#17171b;
+  --surface-3:#1d1d22;
+  --line:rgba(255,255,255,.075);
+  --line-2:rgba(255,255,255,.12);
+  --txt:#f4f4f6;
+  --dim:#a0a0aa;
+  --dim2:#6d6d78;
+  --brand:#ee4d2d;
+  --brand-2:#ff7043;
+  --brand-soft:rgba(238,77,45,.13);
+  --ok:#2ecc8f;
+  --warn:#f5a524;
+  --bad:#ef4444;
+  --r:16px;
+  --r-sm:10px;
 }
 *{box-sizing:border-box}
 html,body{height:100%}
 body{
-  margin:0;background:radial-gradient(1200px 600px at 20% -10%,#16203300,#0b0e14 60%),var(--bg);
-  color:var(--txt);
-  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;
-  font-size:14px;-webkit-font-smoothing:antialiased;
+  margin:0;color:var(--txt);
+  background:
+    radial-gradient(820px 400px at 10% -10%,rgba(238,77,45,.07),transparent 62%),
+    radial-gradient(700px 380px at 92% -6%,rgba(90,110,200,.055),transparent 62%),
+    var(--bg);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Segoe UI",Roboto,sans-serif;
+  font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;
+  overflow:hidden;
 }
-h1,h2{margin:0;font-weight:600}
-button{font-family:inherit}
+h1,h2,h3{margin:0;font-weight:600}
+button{font-family:inherit;border:none;background:none;color:inherit;cursor:pointer}
+input,textarea{font-family:inherit}
 
-/* ---------- 顶栏 ---------- */
-.topbar{
-  height:64px;display:flex;align-items:center;justify-content:space-between;
-  padding:0 20px;border-bottom:1px solid var(--line);background:rgba(11,14,20,.85);
-  backdrop-filter:blur(12px);position:sticky;top:0;z-index:10;
+/* ══════════ 顶栏 ══════════ */
+.top{
+  height:68px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 26px;border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,#131316,#0e0e11);
+  position:relative;z-index:20;
 }
-.brand{display:flex;align-items:center;gap:10px}
-.live-dot{
-  width:9px;height:9px;border-radius:50%;background:var(--accent);
-  box-shadow:0 0 0 0 rgba(255,45,85,.7);animation:pulse 2s infinite;
+.brand{display:flex;align-items:center;gap:13px}
+.logo{
+  width:36px;height:36px;border-radius:10px;flex:0 0 36px;
+  background:linear-gradient(145deg,var(--brand-2),var(--brand));
+  display:flex;align-items:center;justify-content:center;
+  box-shadow:0 4px 14px rgba(238,77,45,.32);
 }
-@keyframes pulse{
-  0%{box-shadow:0 0 0 0 rgba(255,45,85,.6)}
-  70%{box-shadow:0 0 0 9px rgba(255,45,85,0)}
-  100%{box-shadow:0 0 0 0 rgba(255,45,85,0)}
+.logo svg{width:20px;height:20px;color:#fff}
+.brand-txt h1{font-size:16.5px;letter-spacing:.4px;line-height:1.2}
+.brand-txt p{margin:2px 0 0;font-size:11.5px;color:var(--dim2);letter-spacing:.3px}
+.live-tag{
+  display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;
+  border-radius:7px;background:var(--brand-soft);border:1px solid rgba(238,77,45,.32);
+  font-size:11.5px;font-weight:600;color:#ff8a6b;letter-spacing:.6px;margin-left:4px;
 }
-.brand h1{font-size:15px;letter-spacing:.2px}
-.badge{
-  font-size:11px;padding:3px 8px;border-radius:6px;background:#1c2536;color:var(--dim);
-  border:1px solid var(--line);font-weight:500;
-}
-.badge.on{color:#7ee2a8;border-color:#1e4030;background:#12241c}
-.stats{display:flex;gap:22px}
-.stat{display:flex;flex-direction:column;gap:3px;align-items:flex-end}
-.stat label{font-size:10.5px;color:var(--dim2);letter-spacing:.5px}
-.stat b{font-size:14px;font-variant-numeric:tabular-nums;font-weight:600}
-.stat b.good{color:var(--ok)}
-.stat b.warn{color:var(--warn)}
+.live-tag .dot{width:6px;height:6px;border-radius:50%;background:var(--brand-2);animation:beat 2s ease-in-out infinite}
+@keyframes beat{0%,100%{opacity:1;box-shadow:0 0 0 0 rgba(255,112,67,.6)}50%{opacity:.65;box-shadow:0 0 0 5px rgba(255,112,67,0)}}
 
-/* ---------- 主区 ---------- */
+.metrics{display:flex;align-items:center;gap:10px}
+.metric{
+  display:flex;align-items:center;gap:7px;height:44px;padding:0 14px;
+  border-radius:11px;background:rgba(255,255,255,.035);border:1px solid var(--line);
+}
+.metric .ic{width:16px;height:16px;color:var(--dim2);flex:0 0 16px}
+.metric label{font-size:11.5px;color:var(--dim2);letter-spacing:.4px}
+.metric .kv{display:flex;align-items:baseline;gap:6px}
+.metric b{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.2px;line-height:1}
+.metric b.ok{color:var(--ok)} .metric b.warn{color:var(--warn)} .metric b.bad{color:var(--bad)}
+.metric.primary{background:rgba(238,77,45,.08);border-color:rgba(238,77,45,.22)}
+.metric.primary .ic{color:var(--brand-2)}
+
+/* ══════════ 布局 ══════════ */
 main{
-  display:grid;grid-template-columns:minmax(0,1fr) 392px;gap:16px;
-  padding:16px;height:calc(100vh - 64px);
+  height:calc(100% - 68px);padding:18px 22px 22px;
+  display:grid;grid-template-columns:404px minmax(390px,1fr) 340px;
+  gap:18px;align-items:stretch;max-width:1960px;margin:0 auto;
 }
-.stage{display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0}
-.video-wrap{
-  position:relative;flex:1;min-height:0;background:#000;border:1px solid var(--line);
-  border-radius:var(--radius);overflow:hidden;display:flex;align-items:center;justify-content:center;
+
+/* ══════════ 左：直播舞台 ══════════ */
+.col-stage{display:flex;flex-direction:column;gap:12px;min-height:0}
+.stage{
+  flex:1;min-height:0;display:flex;flex-direction:column;
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+  overflow:hidden;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.045),0 10px 30px -18px rgba(0,0,0,.9);
 }
-video{max-width:100%;max-height:100%;object-fit:contain;display:block}
+.stage-bar{
+  height:42px;flex:0 0 42px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 14px;border-bottom:1px solid var(--line);background:var(--surface-2);
+}
+.stage-bar .left{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dim)}
+.stage-bar .left svg{width:15px;height:15px;color:var(--brand-2)}
+.stage-bar .right{font-size:11.5px;color:var(--dim2);font-variant-numeric:tabular-nums}
+
+.screen{
+  flex:1;min-height:0;position:relative;
+  display:flex;align-items:center;justify-content:center;
+  background:
+    radial-gradient(120% 80% at 50% 0%,rgba(238,77,45,.10),transparent 55%),
+    radial-gradient(90% 70% at 50% 100%,rgba(80,90,140,.09),transparent 60%),
+    #08080a;
+}
+.screen video{max-width:100%;max-height:100%;object-fit:contain;display:block}
+.screen.idle video{opacity:0}
+.placeholder{
+  position:absolute;inset:0;z-index:1;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+  pointer-events:none;padding:24px;text-align:center;
+}
+.screen:not(.idle) .placeholder{display:none}
+.placeholder .ring{
+  width:64px;height:64px;border-radius:50%;
+  border:1px dashed rgba(255,255,255,.14);
+  display:flex;align-items:center;justify-content:center;
+  background:rgba(255,255,255,.02);
+}
+.placeholder .ring svg{width:26px;height:26px;color:var(--dim2)}
+.placeholder b{font-size:13.5px;color:var(--dim);font-weight:500;letter-spacing:.5px}
+.placeholder em{font-size:11.5px;color:#5a5a63;font-style:normal;line-height:1.7;max-width:230px}
+
 .lat-chip{
-  position:absolute;left:12px;top:12px;padding:5px 10px;border-radius:8px;
-  background:rgba(10,14,20,.72);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.08);
-  font-size:11.5px;color:#cfd8e6;font-variant-numeric:tabular-nums;display:flex;align-items:center;gap:6px;
+  position:absolute;left:12px;top:12px;z-index:3;
+  display:flex;align-items:center;gap:7px;height:28px;padding:0 11px;border-radius:8px;
+  background:rgba(10,10,12,.78);backdrop-filter:blur(10px);
+  border:1px solid rgba(255,255,255,.09);
+  font-size:12px;color:#d8d8de;font-variant-numeric:tabular-nums;
 }
-.lat-chip .dot{width:6px;height:6px;border-radius:50%;background:var(--ok)}
-.lat-chip.warn .dot{background:var(--warn)}
-.lat-chip.bad .dot{background:var(--accent)}
+.lat-chip .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 7px currentColor;color:var(--ok)}
+.lat-chip.warn .dot{background:var(--warn);color:var(--warn)}
+.lat-chip.bad .dot{background:var(--bad);color:var(--bad)}
 
-/* 单条发送 */
-.quick{
-  display:flex;gap:10px;background:var(--card);border:1px solid var(--line);
-  padding:10px;border-radius:var(--radius);
+.stage-foot{
+  flex:0 0 auto;padding:10px 14px;border-top:1px solid var(--line);background:var(--surface-2);
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
 }
+.pill{
+  display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:6px;
+  background:rgba(255,255,255,.045);border:1px solid var(--line);
+  font-size:11.5px;color:var(--dim);white-space:nowrap;
+}
+.pill b{color:#d0d0d8;font-weight:500}
+.pill svg{width:13px;height:13px;color:var(--dim2)}
+
+/* 单条快发 */
+.quick{display:flex;gap:9px;flex:0 0 auto}
 .quick input{
-  flex:1;background:#0d1421;border:1px solid var(--line);color:var(--txt);
-  padding:11px 14px;border-radius:10px;font-size:13.5px;outline:none;transition:.15s;
+  flex:1;min-width:0;height:46px;padding:0 15px;
+  background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  color:var(--txt);font-size:13.5px;outline:none;transition:.16s;
 }
-.quick input:focus{border-color:#3a4a66;box-shadow:0 0 0 3px rgba(59,130,246,.12)}
 .quick input::placeholder{color:var(--dim2)}
+.quick input:focus{border-color:rgba(238,77,45,.55);background:#16161a;box-shadow:0 0 0 3px rgba(238,77,45,.09)}
 
+/* ══════════ 按钮 ══════════ */
 .btn{
-  display:inline-flex;align-items:center;gap:6px;justify-content:center;
-  padding:10px 14px;border-radius:10px;border:1px solid var(--line);
-  background:var(--card2);color:var(--txt);font-size:13px;font-weight:500;
-  cursor:pointer;transition:.15s;white-space:nowrap;
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  height:40px;padding:0 16px;border-radius:11px;
+  background:var(--surface-3);border:1px solid var(--line);color:var(--txt);
+  font-size:13px;font-weight:500;transition:.15s;white-space:nowrap;
 }
-.btn:hover{border-color:#3a4a66;background:#1f2940}
-.btn:disabled{opacity:.38;cursor:not-allowed}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
-.btn.primary:hover{background:var(--accent2);border-color:var(--accent2)}
-.btn.primary:disabled{background:#4a2331;border-color:#4a2331;color:#c9a0aa}
-.btn.ghost{background:transparent;color:var(--dim)}
+.btn:hover:not(:disabled){background:#26262c;border-color:var(--line-2)}
+.btn:active:not(:disabled){transform:translateY(1px)}
+.btn:disabled{opacity:.32;cursor:not-allowed}
 .btn svg{width:16px;height:16px;flex:0 0 16px}
+.btn.brand{
+  background:linear-gradient(145deg,var(--brand-2),var(--brand));
+  border-color:transparent;color:#fff;font-weight:600;
+  box-shadow:0 3px 14px rgba(238,77,45,.28);
+}
+.btn.brand:hover:not(:disabled){filter:brightness(1.08)}
+.btn.brand:disabled{background:#3a2320;box-shadow:none;color:#a58a84}
+.btn.icon{width:46px;height:46px;padding:0;flex:0 0 46px;border-radius:12px}
+.btn.ghost{background:transparent;color:var(--dim)}
+.btn.ghost:hover:not(:disabled){background:rgba(255,255,255,.05);color:var(--txt)}
 
-/* ---------- 右侧面板 ---------- */
-.panel{display:flex;flex-direction:column;gap:14px;min-height:0}
+/* ══════════ 中：编排 ══════════ */
+.col-mid{display:flex;flex-direction:column;min-height:0}
 .card{
-  background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
-  padding:15px;display:flex;flex-direction:column;gap:12px;min-height:0;
+  display:flex;flex-direction:column;min-height:0;
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.045),0 10px 30px -18px rgba(0,0,0,.9);
 }
-.card-head{display:flex;align-items:center;justify-content:space-between}
-.card-head h2{font-size:13.5px;letter-spacing:.3px}
-.muted{font-size:11.5px;color:var(--dim2);font-variant-numeric:tabular-nums}
+.card-head{
+  flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;
+  padding:16px 18px 12px;
+}
+.card-head h2{font-size:14.5px;letter-spacing:.3px;display:flex;align-items:center;gap:8px}
+.card-head h2 svg{width:17px;height:17px;color:var(--brand-2)}
+.count{font-size:11.5px;color:var(--dim2);font-variant-numeric:tabular-nums;
+  background:rgba(255,255,255,.05);padding:3px 8px;border-radius:6px}
 
+.tpl-row{
+  flex:0 0 auto;display:flex;gap:7px;padding:0 18px 12px;flex-wrap:wrap;
+}
+.chip{
+  height:28px;padding:0 11px;border-radius:7px;
+  background:rgba(255,255,255,.04);border:1px solid var(--line);
+  font-size:12px;color:var(--dim);transition:.15s;
+}
+.chip:hover{background:var(--brand-soft);border-color:rgba(238,77,45,.4);color:#ff9274}
+
+.editor-wrap{flex:1;min-height:0;padding:0 18px;display:flex}
 textarea#script{
-  width:100%;height:168px;resize:vertical;background:#0d1421;border:1px solid var(--line);
-  color:var(--txt);border-radius:10px;padding:12px;font-size:13px;line-height:1.75;
-  font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;outline:none;transition:.15s;
+  flex:1;width:100%;resize:none;min-height:150px;
+  background:#0d0d10;border:1px solid var(--line);border-radius:12px;
+  padding:14px 15px;color:var(--txt);font-size:13.5px;line-height:1.85;
+  font-family:ui-monospace,"SF Mono",Menlo,Consolas,"PingFang SC",monospace;
+  outline:none;transition:.16s;
 }
-textarea#script:focus{border-color:#3a4a66;box-shadow:0 0 0 3px rgba(59,130,246,.12)}
-textarea#script::placeholder{color:var(--dim2);line-height:1.7}
+textarea#script::placeholder{color:#5c5c66;line-height:1.9}
+textarea#script:focus{border-color:rgba(238,77,45,.5);box-shadow:0 0 0 3px rgba(238,77,45,.08)}
+textarea#script::-webkit-scrollbar{width:8px}
+textarea#script::-webkit-scrollbar-thumb{background:#2c2c33;border-radius:99px}
 
-.opts{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;font-size:12.5px;color:var(--dim)}
-.opts label{display:flex;align-items:center;gap:6px}
-.opts input[type=number]{
-  width:62px;background:#0d1421;border:1px solid var(--line);color:var(--txt);
-  padding:6px 8px;border-radius:7px;font-size:12.5px;outline:none;text-align:center;
-  font-variant-numeric:tabular-nums;
+.editor-meta{
+  flex:0 0 auto;display:flex;align-items:center;gap:7px;
+  padding:9px 18px 0;font-size:11.5px;color:var(--dim2);
 }
-.opts input[type=number]:focus{border-color:#3a4a66}
-.opts .chk{cursor:pointer;user-select:none}
-.opts input[type=checkbox]{accent-color:var(--accent);width:14px;height:14px;cursor:pointer}
+.editor-meta b{color:var(--dim);font-weight:500;font-variant-numeric:tabular-nums}
+.editor-meta .sep{color:#33333b}
 
-.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.actions .btn{padding:9px 10px;font-size:12.5px}
+.params{
+  flex:0 0 auto;display:flex;align-items:center;gap:16px;flex-wrap:wrap;
+  padding:14px 18px 12px;font-size:12.5px;color:var(--dim);
+}
+.field{display:flex;align-items:center;gap:7px}
+.field input[type=number]{
+  width:66px;height:34px;text-align:center;
+  background:#0d0d10;border:1px solid var(--line);border-radius:9px;
+  color:var(--txt);font-size:13px;outline:none;font-variant-numeric:tabular-nums;transition:.15s;
+}
+.field input[type=number]:focus{border-color:rgba(238,77,45,.5)}
+.field .unit{color:var(--dim2);font-size:12px}
+.switch{display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;color:var(--dim)}
+.switch input{position:absolute;opacity:0;pointer-events:none}
+.switch .track{
+  width:36px;height:20px;border-radius:99px;background:#2a2a31;
+  position:relative;transition:.18s;flex:0 0 36px;
+}
+.switch .track::after{
+  content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;
+  background:#8b8b95;transition:.18s;
+}
+.switch input:checked+.track{background:rgba(238,77,45,.85)}
+.switch input:checked+.track::after{transform:translateX(16px);background:#fff}
 
-.progress{height:5px;border-radius:99px;background:#0d1421;overflow:hidden;border:1px solid var(--line)}
-.progress .bar{height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .25s ease}
-.nowplaying{
-  font-size:12px;color:var(--dim);background:#0d1421;border:1px solid var(--line);
-  border-radius:9px;padding:9px 11px;min-height:36px;display:flex;align-items:center;
+.actions{
+  flex:0 0 auto;display:grid;grid-template-columns:1.15fr 1fr 1fr .85fr;gap:9px;padding:0 18px 14px;
+}
+
+.status-strip{
+  flex:0 0 auto;margin:0 18px 18px;padding:14px 16px 15px;border-radius:13px;
+  background:#0c0c0f;border:1px solid var(--line);
+  display:flex;flex-direction:column;gap:10px;transition:.2s;
+}
+.status-strip.on{border-color:rgba(238,77,45,.32);background:rgba(238,77,45,.045)}
+.status-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.status-label{font-size:11.5px;color:var(--dim);flex:0 0 auto;display:flex;align-items:center;gap:7px;letter-spacing:.3px}
+.status-label .led{width:6px;height:6px;border-radius:50%;background:#3a3a42;transition:.2s}
+.status-strip.on .status-label .led{background:var(--brand-2);box-shadow:0 0 8px var(--brand-2);animation:beat 1.8s infinite}
+.status-strip.on .status-label{color:#ff9b7d}
+.status-num{font-size:11.5px;color:var(--dim2);font-variant-numeric:tabular-nums;flex:0 0 auto}
+.status-num b{color:var(--dim);font-weight:600}
+.status-text{
+  font-size:13.5px;color:#d6d6dd;line-height:1.55;min-height:21px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
-.nowplaying b{color:var(--txt);font-weight:500;margin-left:6px;overflow:hidden;text-overflow:ellipsis}
-
-.log-card{flex:1;min-height:0}
-ul.log{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:6px}
-ul.log li{
-  display:flex;gap:9px;font-size:12px;line-height:1.5;padding:7px 9px;border-radius:8px;
-  background:#0f1725;border-left:2px solid var(--accent);animation:slideIn .25s ease;
+.status-text.muted{color:#5c5c66;font-size:12.5px}
+.bar{height:4px;border-radius:99px;background:#1e1e25;overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:99px;
+  background:linear-gradient(90deg,var(--brand),var(--brand-2));transition:width .3s ease}
+.hint{flex:0 0 auto;padding:0 18px 16px;margin:0;font-size:11.5px;color:var(--dim2);line-height:1.65}
+kbd{
+  display:inline-block;background:#1e1e24;border:1px solid var(--line-2);border-bottom-width:2px;
+  border-radius:5px;padding:1px 6px;font-size:10.5px;font-family:inherit;color:var(--dim);
 }
-ul.log li .t{color:var(--dim2);font-variant-numeric:tabular-nums;flex:0 0 auto;font-size:11px;padding-top:1px}
-ul.log li .c{color:#cfd8e6;word-break:break-all}
-ul.log li.err{border-left-color:var(--warn)}
-ul.log li.err .c{color:#f0c087}
-@keyframes slideIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
-ul.log::-webkit-scrollbar{width:5px}
-ul.log::-webkit-scrollbar-thumb{background:#2a3548;border-radius:99px}
 
-.hint{font-size:11px;color:var(--dim2);line-height:1.6;margin:0}
-kbd{background:#1c2536;border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:10.5px;font-family:inherit}
+/* ══════════ 右：实时动态 ══════════ */
+.col-side{display:flex;flex-direction:column;min-height:0}
+.log-head{
+  flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;
+  padding:16px 16px 12px;
+}
+.log-head h2{font-size:14.5px;display:flex;align-items:center;gap:8px}
+.log-head h2 svg{width:17px;height:17px;color:var(--brand-2)}
+.log-list{
+  flex:1;min-height:0;overflow-y:auto;list-style:none;margin:0;
+  padding:0 12px 14px;display:flex;flex-direction:column;gap:7px;
+}
+.log-list::-webkit-scrollbar{width:7px}
+.log-list::-webkit-scrollbar-thumb{background:#2a2a32;border-radius:99px}
+.log-list li{
+  padding:10px 12px;border-radius:10px;background:var(--surface-2);
+  border:1px solid transparent;border-left:2px solid var(--brand);
+  animation:in .22s ease;
+}
+@keyframes in{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:none}}
+.log-list li.fail{border-left-color:var(--warn);background:rgba(245,165,36,.07)}
+.log-list .meta{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
+.log-list .t{font-size:10.5px;color:var(--dim2);font-variant-numeric:tabular-nums;letter-spacing:.4px}
+.log-list .tag{font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(46,204,143,.12);color:#5fd7a8}
+.log-list li.fail .tag{background:rgba(245,165,36,.14);color:#f0b95e}
+.log-list .c{font-size:12.5px;color:#cfcfd6;line-height:1.55;word-break:break-word}
+.log-empty{
+  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:9px;color:var(--dim2);font-size:12.5px;padding:20px;text-align:center;
+  margin:0 12px 14px;border:1px dashed rgba(255,255,255,.075);border-radius:12px;
+}
+.log-empty svg{width:32px;height:32px;opacity:.28;margin-bottom:2px}
+.log-empty em{font-style:normal;font-size:11.5px;color:#55555e;line-height:1.7;max-width:190px}
 
-@media (max-width:980px){
-  main{grid-template-columns:1fr;height:auto;padding:12px}
-  .video-wrap{aspect-ratio:9/16;max-height:70vh}
-  .panel{min-height:auto}
-  .log-card{max-height:320px}
-  .stats{gap:14px}
-  .stat:nth-child(2){display:none}
+/* ══════════ 响应式 ══════════ */
+@media (max-width:1400px){
+  main{grid-template-columns:380px minmax(340px,1fr) 320px;gap:14px;padding:14px}
+  .metric{padding:0 16px}
+}
+@media (max-width:1180px){
+  body{overflow:auto}
+  main{grid-template-columns:360px 1fr;height:auto;min-height:calc(100% - 68px)}
+  .col-side{grid-column:1/-1;height:300px}
+  .stage{height:640px}
+}
+@media (max-width:820px){
+  main{grid-template-columns:1fr}
+  .stage{height:520px}
+  .metrics .metric:nth-child(3){display:none}
+  .top{padding:0 16px}
 }
 </style>
 </head>
 <body>
 
-<header class="topbar">
+<header class="top">
   <div class="brand">
-    <span class="live-dot"></span>
-    <h1>数字人直播控制台</h1>
-    <span class="badge" id="chan">连接中</span>
+    <div class="logo">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6"/><circle cx="12" cy="14" r="7"/><path d="M12 11v3l2 1.5"/></svg>
+    </div>
+    <div class="brand-txt">
+      <h1>数字人直播台</h1>
+      <p>Shopee 直播间 · 实时弹幕驱动</p>
+    </div>
+    <span class="live-tag" id="liveTag"><span class="dot"></span>LIVE</span>
   </div>
-  <div class="stats">
-    <div class="stat"><label>播放延迟</label><b id="lat">--</b></div>
-    <div class="stat"><label>观看端</label><b id="cli">--</b></div>
-    <div class="stat"><label>直播状态</label><b id="st">连接中</b></div>
+  <div class="metrics">
+    <div class="metric primary">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6"/><circle cx="12" cy="14" r="7"/><path d="M12 11v3l2 1.5"/></svg>
+      <span class="kv"><label>延迟</label><b id="mLat">--</b></span>
+    </div>
+    <div class="metric">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="2.6"/></svg>
+      <span class="kv"><label>观看</label><b id="mCli">--</b></span>
+    </div>
+    <div class="metric">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20v-3"/></svg>
+      <span class="kv"><label>状态</label><b id="mSt">连接中</b></span>
+    </div>
   </div>
 </header>
 
 <main>
-  <section class="stage">
-    <div class="video-wrap">
-      <video id="v" autoplay muted playsinline></video>
-      <div class="lat-chip" id="latChip"><span class="dot"></span><span id="latText">连接中…</span></div>
+  <!-- ═══ 左：直播舞台 ═══ -->
+  <section class="col-stage">
+    <div class="stage">
+      <div class="stage-bar">
+        <div class="left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 22h8M12 18v4"/></svg>
+          <span>直播画面</span>
+        </div>
+        <div class="right" id="resInfo">未连接</div>
+      </div>
+      <div class="screen idle" id="screen">
+        <video id="v" autoplay muted playsinline></video>
+        <div class="placeholder">
+          <div class="ring">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>
+          </div>
+          <b>等待推流信号</b>
+          <em>推流启动后画面自动出现</em>
+        </div>
+        <div class="lat-chip" id="latChip"><span class="dot"></span><span id="latText">连接中…</span></div>
+      </div>
+      <div class="stage-foot">
+        <span class="pill">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>
+          主播 <b>小雅</b>
+        </span>
+        <span class="pill">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3Z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 19v3"/></svg>
+          音色 <b>女声·50</b>
+        </span>
+        <span class="pill">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h8l-1 8 10-12h-8l1-8Z"/></svg>
+          待机 <b>自然微动</b>
+        </span>
+      </div>
     </div>
+
     <form class="quick" onsubmit="return quickSend(event)">
-      <input id="quickInput" autocomplete="off" placeholder="输入一条弹幕，回车发送（数字人会开口回答）">
-      <button type="submit" class="btn primary">
+      <input id="quickInput" autocomplete="off" placeholder="输入一条弹幕，回车立刻发送">
+      <button type="submit" class="btn brand icon" title="发送">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-        发送
       </button>
     </form>
   </section>
 
-  <aside class="panel">
-    <div class="card">
+  <!-- ═══ 中：弹幕编排 ═══ -->
+  <section class="col-mid">
+    <div class="card" style="flex:1">
       <div class="card-head">
-        <h2>弹幕编排</h2>
-        <span class="muted" id="lineCount">0 条</span>
+        <h2>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/></svg>
+          弹幕编排
+        </h2>
+        <span class="count" id="lineCount">0 条</span>
       </div>
-      <textarea id="script" spellcheck="false" placeholder="每行一条，按顺序自动发送&#10;&#10;可用 || 单独指定该条间隔（秒）：&#10;欢迎来到直播间&#10;这款手机多少钱？ || 4&#10;今天下单立减五百，还送原装耳机"></textarea>
-      <div class="opts">
-        <label>间隔 <input id="gap" type="number" value="2.5" min="0.3" step="0.1"> 秒</label>
-        <label>抖动 ±<input id="jitter" type="number" value="0.8" min="0" step="0.1"> 秒</label>
-        <label class="chk"><input id="interrupt" type="checkbox" checked> 打断当前话术</label>
+
+      <div class="tpl-row">
+        <button class="chip" onclick="tpl('welcome')">开场欢迎</button>
+        <button class="chip" onclick="tpl('sell')">产品卖点</button>
+        <button class="chip" onclick="tpl('urge')">催单话术</button>
+        <button class="chip" onclick="tpl('ask')">观众提问</button>
+        <button class="chip" onclick="tpl('close')">收尾引导</button>
       </div>
+
+      <div class="editor-wrap">
+        <textarea id="script" spellcheck="false" placeholder="每行一条，按顺序自动发送&#10;&#10;行尾写 || 4 表示这条之后停 4 秒再发下一条&#10;&#10;欢迎来到直播间，我是主播小雅&#10;这款手机多少钱？ || 4"></textarea>
+      </div>
+
+      <div class="editor-meta">
+        <span>共 <b id="metaLines">0</b> 条</span>
+        <span class="sep">·</span>
+        <span>预计 <b id="metaDur">0</b> 秒发完</span>
+        <span class="sep">·</span>
+        <span>行尾 <b>|| 数字</b> 可单条指定间隔</span>
+      </div>
+
+      <div class="params">
+        <div class="field">
+          <span>基础间隔</span>
+          <input id="gap" type="number" value="2.5" min="0.3" step="0.1">
+          <span class="unit">秒</span>
+        </div>
+        <div class="field">
+          <span>随机抖动</span>
+          <span class="unit">±</span>
+          <input id="jitter" type="number" value="0.8" min="0" step="0.1">
+          <span class="unit">秒</span>
+        </div>
+        <label class="switch">
+          <input id="interrupt" type="checkbox" checked>
+          <span class="track"></span>
+          <span>打断当前话术</span>
+        </label>
+      </div>
+
       <div class="actions">
-        <button class="btn primary" id="btnStart" onclick="startQueue()">
+        <button class="btn brand" id="btnStart" onclick="startQueue()">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
           开始
         </button>
@@ -235,30 +490,58 @@ kbd{background:#1c2536;border:1px solid var(--line);border-radius:4px;padding:1p
           清空
         </button>
       </div>
-      <div class="progress"><div class="bar" id="bar"></div></div>
-      <div class="nowplaying"><span id="nowLabel">待开始</span><b id="nowText"></b></div>
-      <p class="hint">快捷键 <kbd>Enter</kbd> 单条发送 · 编排内容自动保存在本浏览器</p>
-    </div>
 
-    <div class="card log-card">
-      <div class="card-head">
-        <h2>发送记录</h2>
-        <span class="muted" id="logCount">0</span>
+      <div class="status-strip" id="strip">
+        <div class="status-top">
+          <span class="status-label"><span class="led"></span><span id="stLabel">待开始</span></span>
+          <span class="status-num"><b id="stNum">0 / 0</b> · <span id="stPct">0%</span></span>
+        </div>
+        <div class="status-text muted" id="stText">填入弹幕后点击开始</div>
+        <div class="bar"><i id="bar"></i></div>
       </div>
-      <ul class="log" id="log"></ul>
+
+      <p class="hint">按 <kbd>Ctrl</kbd> + <kbd>Enter</kbd> 快速开始 · 编排内容自动保存在本浏览器</p>
     </div>
-  </aside>
+  </section>
+
+  <!-- ═══ 右：实时动态 ═══ -->
+  <section class="col-side">
+    <div class="card" style="flex:1">
+      <div class="log-head">
+        <h2>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+          实时动态
+        </h2>
+        <span class="count" id="logCount">0</span>
+      </div>
+      <ul class="log-list" id="log"></ul>
+      <div class="log-empty" id="logEmpty">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/></svg>
+        <span>还没有发送记录</span>
+        <em>发送弹幕后，这里会按时间倒序显示</em>
+      </div>
+    </div>
+  </section>
 </main>
 
 <script>
-/* ================= 播放器 ================= */
+/* ══════════ 播放器 ══════════ */
 const v = document.getElementById('v');
+const screenEl = document.getElementById('screen');
 let player = null, hls = null, mode = '';
+
+function markReady(){
+  screenEl.classList.remove('idle');
+  const w = v.videoWidth, h = v.videoHeight;
+  document.getElementById('resInfo').textContent = w ? (w + ' × ' + h) : '未连接';
+}
+v.addEventListener('loadeddata', markReady);
+v.addEventListener('playing', markReady);
 
 if (window.flvjs && flvjs.isSupported()) {
   player = flvjs.createPlayer(
-    { type: 'flv', url: '/flv/live/stream', isLive: true },
-    { enableStashBuffer: false, stashInitialSize: 128, lazyLoad: false, enableWorker: false }
+    { type:'flv', url:'/flv/live/stream', isLive:true },
+    { enableStashBuffer:false, stashInitialSize:128, lazyLoad:false, enableWorker:false }
   );
   player.attachMediaElement(v);
   player.load();
@@ -271,76 +554,64 @@ if (window.flvjs && flvjs.isSupported()) {
 }
 
 function startHls() {
-  if (hls) return;
-  hls = new Hls({ lowLatencyMode: true, backBufferLength: 5, liveSyncDurationCount: 1, maxLiveSyncPlaybackRate: 2 });
+  if (hls || !window.Hls) return;
+  hls = new window.Hls({ lowLatencyMode:true, backBufferLength:5, liveSyncDurationCount:1, maxLiveSyncPlaybackRate:2 });
   hls.loadSource('/live/h264/index.m3u8');
   hls.attachMedia(v);
-  hls.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(()=>{}));
+  hls.on(window.Hls.Events.MANIFEST_PARSED, () => v.play().catch(()=>{}));
   window.__hls = hls;
   mode = 'HLS 备用';
-  setChan();
 }
 
-function setChan() {
-  const el = document.getElementById('chan');
-  el.textContent = mode || '连接中';
-  el.className = 'badge' + (mode ? ' on' : '');
-}
-setChan();
-
-/* 延迟 = 最新帧年龄 + 播放器前方缓冲 */
+/* ══════════ 状态轮询 ══════════ */
 async function pollStatus() {
   try {
     const s = await (await fetch('/flv/status')).json();
-    const latEl = document.getElementById('lat');
-    const stEl = document.getElementById('st');
-    const cliEl = document.getElementById('cli');
+    const mLat = document.getElementById('mLat');
+    const mCli = document.getElementById('mCli');
+    const mSt  = document.getElementById('mSt');
     const chip = document.getElementById('latChip');
     const chipTxt = document.getElementById('latText');
 
-    cliEl.textContent = s.clients != null ? s.clients + ' 路' : '--';
+    mCli.textContent = s.clients != null ? s.clients : '--';
 
     let lat = null;
     if (hls && !player) {
       lat = hls.latency;
     } else if (s.latest_video_recv_time) {
       const age = s.now - s.latest_video_recv_time;
-      const ahead = v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length - 1) - v.currentTime) : 0;
+      const ahead = v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length-1) - v.currentTime) : 0;
       lat = age + ahead;
     }
 
     if (lat != null && isFinite(lat)) {
-      latEl.textContent = lat.toFixed(2) + 's';
-      latEl.className = lat < 2 ? 'good' : 'warn';
+      mLat.textContent = lat.toFixed(2) + 's';
+      mLat.className = lat < 2 ? 'ok' : (lat < 4 ? 'warn' : 'bad');
       chip.classList.toggle('warn', lat >= 2 && lat < 4);
       chip.classList.toggle('bad', lat >= 4);
       chipTxt.textContent = '延迟 ' + lat.toFixed(2) + 's';
     }
+
     const live = s.clients != null || s.latest_video_recv_time;
-    stEl.textContent = live ? '直播中' : '等待信号';
-    stEl.className = live ? 'good' : 'warn';
+    mSt.textContent = live ? '直播中' : '等待信号';
+    mSt.className = live ? 'ok' : 'warn';
+    if (live) screenEl.classList.remove('idle');
   } catch (e) {}
 }
 setInterval(pollStatus, 700);
 pollStatus();
 
-/* ================= 弹幕发送 ================= */
+/* ══════════ 发送 ══════════ */
 const $ = id => document.getElementById(id);
 
 async function postHuman(text) {
-  const body = {
-    sessionid: '0',
-    text: text,
-    type: 'echo',
-    interrupt: $('interrupt').checked
-  };
   const r = await fetch('/human', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
+    method:'POST',
+    headers:{ 'Content-Type':'application/json' },
+    body: JSON.stringify({ sessionid:'0', text, type:'echo', interrupt:$('interrupt').checked })
   });
   if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.json().catch(() => ({}));
+  return r.json().catch(()=>({}));
 }
 
 function quickSend(e) {
@@ -348,29 +619,69 @@ function quickSend(e) {
   const inp = $('quickInput');
   const text = inp.value.trim();
   if (!text) return false;
-  postHuman(text).then(() => {
-    addLog(text, false);
-    inp.value = '';
-  }).catch(err => addLog(text + '（失败：' + err.message + '）', true));
+  postHuman(text)
+    .then(() => { addLog(text, false); inp.value = ''; })
+    .catch(err => addLog(text, true, err.message));
   return false;
 }
 
-function addLog(text, isErr) {
+function addLog(text, fail, msg) {
+  $('logEmpty').style.display = 'none';
   const ul = $('log');
   const li = document.createElement('li');
-  if (isErr) li.className = 'err';
+  if (fail) li.className = 'fail';
   const now = new Date();
   const t = [now.getHours(), now.getMinutes(), now.getSeconds()]
-    .map(n => String(n).padStart(2, '0')).join(':');
-  li.innerHTML = '<span class="t"></span><span class="c"></span>';
+    .map(n => String(n).padStart(2,'0')).join(':');
+  li.innerHTML = '<div class="meta"><span class="t"></span><span class="tag"></span></div><div class="c"></div>';
   li.querySelector('.t').textContent = t;
+  li.querySelector('.tag').textContent = fail ? ('失败 ' + (msg||'')) : '已发送';
   li.querySelector('.c').textContent = text;
   ul.insertBefore(li, ul.firstChild);
   while (ul.children.length > 200) ul.removeChild(ul.lastChild);
   $('logCount').textContent = ul.children.length;
 }
 
-/* ---------- 编排队列 ---------- */
+/* ══════════ 快捷模板 ══════════ */
+const TPL = {
+  welcome:[
+    '欢迎来到直播间，我是主播小雅',
+    '刚进来的家人点点关注，今天这款手机有专属优惠',
+    '有问题直接在下面留言，我会看到并回答你'
+  ],
+  sell:[
+    '这款手机搭载旗舰级处理器，日常使用完全不卡顿',
+    '后置五千万像素主摄，夜景拍照也很清晰',
+    '五千毫安大电池，中度使用能撑一整天'
+  ],
+  urge:[
+    '今天下单立减五百，还送原装耳机和手机壳',
+    '库存只剩最后三十台，卖完就恢复原价了',
+    '想要的家人赶紧点下方小黄车下单'
+  ],
+  ask:[
+    '这款支持双卡双待吗？',
+    '拍照效果怎么样，能不能看看样张',
+    '有没有现货，多久能发货'
+  ],
+  close:[
+    '感谢大家今晚的陪伴，没抢到的家人明天同一时间还有一场',
+    '下单的家人记得关注物流信息，有问题随时私信我'
+  ]
+};
+
+function tpl(key){
+  const list = TPL[key];
+  if (!list) return;
+  const ta = $('script');
+  const cur = ta.value.trim();
+  ta.value = (cur ? cur + '\n' : '') + list.join('\n') + '\n';
+  updateLineCount();
+  ta.scrollTop = ta.scrollHeight;
+  ta.focus();
+}
+
+/* ══════════ 编排队列 ══════════ */
 let items = [], cursor = 0, running = false, paused = false, timer = null, total = 0;
 
 function parseScript() {
@@ -379,120 +690,149 @@ function parseScript() {
     .filter(Boolean)
     .map(s => {
       const m = s.match(/^(.*?)\s*\|\|\s*([\d.]+)\s*$/);
-      if (m && m[1].trim()) return { text: m[1].trim(), gap: parseFloat(m[2]) };
-      return { text: s, gap: null };
+      if (m && m[1].trim()) return { text:m[1].trim(), gap:parseFloat(m[2]) };
+      return { text:s, gap:null };
     });
 }
 
-function updateLineCount() {
-  const n = parseScript().length;
-  $('lineCount').textContent = n + ' 条';
+function updateLineCount(){
+  const list = parseScript();
+  $('lineCount').textContent = list.length + ' 条';
+  $('metaLines').textContent = list.length;
+  const base = parseFloat($('gap').value) || 2.5;
+  const dur = list.reduce((a, it) => a + (it.gap != null ? it.gap : base), 0) + list.length * 2.6;
+  $('metaDur').textContent = Math.round(dur);
   saveScript();
 }
 $('script').addEventListener('input', updateLineCount);
+$('gap').addEventListener('input', updateLineCount);
 
-function setButtons() {
+function setButtons(){
   $('btnStart').disabled = running && !paused;
   $('btnPause').disabled = !running;
-  $('btnStop').disabled = !running;
+  $('btnStop').disabled  = !running;
   $('btnPause').innerHTML = paused
-    ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> 继续'
-    : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg> 暂停';
+    ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>继续'
+    : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>暂停';
 }
 
-function updateProgress() {
-  const pct = total ? Math.round(cursor / total * 100) : 0;
+function updateProgress(){
+  const pct = total ? Math.round(cursor/total*100) : 0;
   $('bar').style.width = pct + '%';
+  $('stNum').textContent = cursor + ' / ' + total;
+  $('stPct').textContent = pct + '%';
 }
 
-function setNow(label, text) {
-  $('nowLabel').textContent = label;
-  $('nowText').textContent = text || '';
+function setStatus(label, text, active){
+  $('stLabel').textContent = label;
+  $('stText').textContent = text || '';
+  $('stText').classList.toggle('muted', !text);
+  $('strip').classList.toggle('on', !!active);
 }
 
-function startQueue() {
-  if (running && paused) { paused = false; setButtons(); tick(); return; }
+function startQueue(){
+  if (running && paused){ paused = false; setButtons(); tick(); return; }
   items = parseScript();
-  if (!items.length) { setNow('没有内容', '请先在左侧输入每行一条弹幕'); return; }
+  if (!items.length){ setStatus('没有内容','请先在上方输入每行一条弹幕'); return; }
   cursor = 0; total = items.length; running = true; paused = false;
   setButtons(); updateProgress();
-  setNow('准备发送', '');
+  setStatus('准备发送', '', true);
   tick();
 }
 
-function togglePause() {
+function togglePause(){
   if (!running) return;
   paused = !paused;
-  if (paused) { clearTimeout(timer); setNow('已暂停', '点击「继续」恢复'); }
-  else { setNow('运行中', ''); }
+  if (paused){ clearTimeout(timer); setStatus('已暂停','点击继续恢复', false); }
+  else setStatus('运行中','', true);
   setButtons();
   if (!paused) tick();
 }
 
-function stopQueue() {
+function stopQueue(){
   running = false; paused = false;
   clearTimeout(timer); timer = null;
   setButtons();
-  setNow('已停止', cursor + ' / ' + total + ' 条已发送');
-  cursor = 0;
+  setStatus('已停止', '已发送 ' + cursor + ' 条，共 ' + total + ' 条', false);
   $('bar').style.width = '0%';
+  $('stNum').textContent = '0 / 0';
+  $('stPct').textContent = '0%';
+  cursor = 0;
 }
 
-async function tick() {
+async function tick(){
   if (!running || paused) return;
-  if (cursor >= items.length) {
+  if (cursor >= items.length){
     running = false; paused = false;
     setButtons();
-    setNow('已全部完成', total + ' 条');
+    setStatus('已全部完成', total + ' 条弹幕已发送完毕', false);
     return;
   }
   const it = items[cursor];
   const baseGap = it.gap != null ? it.gap : (parseFloat($('gap').value) || 2.5);
   const jit = Math.max(0, parseFloat($('jitter').value) || 0);
 
-  setNow('发送中 ' + (cursor + 1) + '/' + total, it.text);
+  setStatus('发送中 ' + (cursor+1) + '/' + total, it.text, true);
   try {
     await postHuman(it.text);
     addLog(it.text, false);
   } catch (err) {
-    addLog(it.text + '（失败：' + err.message + '）', true);
+    addLog(it.text, true, err.message);
   }
   cursor++;
   updateProgress();
   if (!running || paused) return;
 
-  // 模拟真人节奏：基础间隔 + 随机抖动
-  const wait = Math.max(0.3, baseGap + (Math.random() * 2 - 1) * jit);
-  setNow('下一条 ' + wait.toFixed(1) + 's 后', cursor < total ? items[cursor].text : '（最后一条已发完）');
-  timer = setTimeout(tick, wait * 1000);
+  const wait = Math.max(0.3, baseGap + (Math.random()*2-1)*jit);
+  setStatus('下一条 ' + wait.toFixed(1) + 's 后',
+            cursor < total ? items[cursor].text : '（最后一条已发完）', true);
+  timer = setTimeout(tick, wait*1000);
 }
 
-function clearAll() {
+function clearAll(){
   if (running) stopQueue();
   $('script').value = '';
   updateLineCount();
   $('log').innerHTML = '';
   $('logCount').textContent = '0';
-  setNow('待开始', '');
+  $('logEmpty').style.display = '';
+  setStatus('待开始','填入弹幕后点击开始', false);
   $('bar').style.width = '0%';
+  $('stNum').textContent = '0 / 0';
+  $('stPct').textContent = '0%';
   saveScript();
 }
 
-/* 本地保存编排内容 */
-function saveScript() {
-  try { localStorage.setItem('lt_script', $('script').value); } catch (e) {}
+/* Ctrl+Enter 开始 */
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter'){
+    e.preventDefault();
+    if (!$('btnStart').disabled) startQueue();
+  }
+});
+
+/* 本地保存 */
+const DEFAULT_SCRIPT = [
+  '欢迎来到直播间，我是主播小雅，今天带来一款超值手机',
+  '处理器是旗舰级别的，刷视频打游戏都很流畅 || 4',
+  '后置五千万像素主摄，夜景拍出来也很清楚 || 3.5',
+  '今天下单立减五百，还额外送原装耳机和手机壳',
+  '库存只剩最后三十台，卖完就恢复原价了 || 3',
+  '想要的家人点下方小黄车下单，有问题评论区告诉我'
+].join('\n');
+
+function saveScript(){
+  try { localStorage.setItem('lt_script', $('script').value); } catch(e){}
 }
-(function restore() {
-  try {
-    const s = localStorage.getItem('lt_script');
-    if (s) $('script').value = s;
-  } catch (e) {}
+(function restore(){
+  let saved = null;
+  try { saved = localStorage.getItem('lt_script'); } catch(e){}
+  $('script').value = (saved && saved.trim()) ? saved : DEFAULT_SCRIPT;
   updateLineCount();
 })();
 
-/* 页面关闭前提醒 */
 window.addEventListener('beforeunload', e => {
-  if (running) { e.preventDefault(); e.returnValue = ''; }
+  if (running){ e.preventDefault(); e.returnValue = ''; }
 });
 </script>
 </body>
