@@ -1056,6 +1056,7 @@ let items = [], cursor = 0, running = false, paused = false, timer = null, total
 /* 事件驱动的"说完再切"：qaQueue=待插播的问答, awaiting=当前正在等播完的句子,
    doneTimer=兜底超时, es=SSE事件源, qaMode=当前播的是问答(用于日志标记) */
 let qaQueue = [], awaiting = null, doneTimer = null, es = null, qaMode = false;
+let speakSeq = 0;   /* 句子序号：只允许"当前句"的兜底定时器生效，防过期定时器误跳 */
 
 function parseScript() {
   return $('script').value.split('\n')
@@ -1107,26 +1108,35 @@ function setStatus(label, text, active){
 /* speak: 发送一句并登记 awaiting；isQA=是否为插播问答 */
 async function speak(text, isQA){
   qaMode = !!isQA;
-  /* 展示不在这里更新：等 SSE status:start（语音真正开始播）再显示，保证音画同步 */
   setStatus(isQA ? '准备回答' : '准备中', '语音合成中…', true);
   addLog(text + (isQA ? '  [问答]' : ''), false);
-  /* 估算这句音频时长(英文约14字符/秒)+TTS合成2.5s，作为SSE失效时的兜底 */
+  /* 产品卡不依赖 SSE：发送这一句时就按文本触发拿起/放下，保证一定能出现 */
+  if (!isQA) handleProductCue(text);
+  /* 估算这句音频时长(英文约14字符/秒)+TTS合成缓冲，作为 SSE 失效时的兜底推进 */
   const estMs = Math.max(5000, text.length / 14 * 1000 + 3500);
-  awaiting = { text:text, at:Date.now(), isQA:!!isQA };
+  awaiting = { text:text, at:Date.now(), isQA:!!isQA, seq:++speakSeq };
+  /* 状态栏兜底：若 3s 内没等到 SSE start，也把本句文字显示出来，避免一直显示"合成中" */
+  const myText = text, myQA = !!isQA, mySeq = awaiting.seq;
+  setTimeout(() => {
+    if (awaiting && awaiting.seq === mySeq)
+      setStatus(myQA ? '正在回答' : '正在讲', myText, true);
+  }, 3000);
   try {
     await postHuman(text);
   } catch (err) {
     addLog(text, true, err.message);
-    onSentenceDone();
+    onSentenceDone(mySeq);
     return;
   }
   clearTimeout(doneTimer);
-  doneTimer = setTimeout(() => onSentenceDone(), estMs);
+  doneTimer = setTimeout(() => onSentenceDone(mySeq), estMs);
 }
 
-/* 一句播完(SSE end 或兜底超时)：优先问答，其次脚本下一句 */
-function onSentenceDone(){
+/* 一句播完(SSE end 或兜底超时)：优先问答，其次脚本下一句
+   seq: 可选，若传入只处理该序号对应的句子，防止过期事件/定时器误触发 */
+function onSentenceDone(seq){
   if (!awaiting) return;
+  if (seq != null && awaiting.seq !== seq) return;   /* 过期事件，忽略 */
   awaiting = null;
   clearTimeout(doneTimer);
   if (paused) return;
@@ -1211,9 +1221,9 @@ function startEventStream(){
       if (d.status === 'start'){
         const isQA = awaiting ? awaiting.isQA : qaMode;
         setStatus(isQA ? '正在回答' : '正在讲', d.text || '', true);
-        if (!isQA) handleProductCue(d.text || '');   /* 产品拿放展示，只跟脚本走，不跟问答 */
+        /* 产品卡已在 speak() 发送时触发，这里不再重复，避免 SSE 缺失时卡片不出现 */
       }
-      if (d.status === 'end' && awaiting) onSentenceDone();
+      if (d.status === 'end' && awaiting) onSentenceDone(awaiting.seq);
     };
   } catch(e){}
 }
@@ -1347,12 +1357,12 @@ function saveScript(){
     $('script').value = _rows.map(s => {
       const m = s.match(/^(.*?)\s*\|\|\s*[\d.]+\s*$/);
       const txt = (m ? m[1] : s).trim();
-      /* EdgeTTS en-US-AriaNeural 实测约 14 字符/秒；每句后留 4.5s 自然停顿（看弹幕/过款），
-         保证说完再进下一句，整体约 29-30 分钟 */
-      const sec = Math.max(6, txt.length / 14 + 4.5);
+      /* 事件驱动下，系统已等语音真正播完才推进；这里的间隔只是"播完后的自然停顿"，
+         不再累加语音时长，否则会变成又一段长静音。3s 像真人讲完换口气/看眼弹幕。 */
+      const sec = 3;
       return txt + ' || ' + sec.toFixed(1);
     }).join('\n');
-    $('gap').value = '4.5';
+    $('gap').value = '3';
     $('jitter').value = '0';
     $('interrupt').checked = false;  /* 关键：不打断，让每句完整播完 */
     updateLineCount();
