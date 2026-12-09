@@ -934,9 +934,9 @@ function quickSend(e) {
   const inp = $('quickInput');
   const text = inp.value.trim();
   if (!text) return false;
-  postHuman(text)
-    .then(() => { addLog(text, false); inp.value = ''; })
-    .catch(err => addLog(text, true, err.message));
+  inp.value = '';
+  /* 问答插队：正在播则等这句说完再回答，回答完自动回脚本 */
+  enqueueQA(text);
   return false;
 }
 
@@ -1012,6 +1012,9 @@ function tpl(key){
 
 /* ══════════ 编排队列 ══════════ */
 let items = [], cursor = 0, running = false, paused = false, timer = null, total = 0;
+/* 事件驱动的"说完再切"：qaQueue=待插播的问答, awaiting=当前正在等播完的句子,
+   doneTimer=兜底超时, es=SSE事件源, qaMode=当前播的是问答(用于日志标记) */
+let qaQueue = [], awaiting = null, doneTimer = null, es = null, qaMode = false;
 
 function parseScript() {
   return $('script').value.split('\n')
@@ -1059,28 +1062,109 @@ function setStatus(label, text, active){
   $('strip').classList.toggle('on', !!active);
 }
 
+/* ── 事件驱动调度：一句说完后才推进下一句 ── */
+/* speak: 发送一句并登记 awaiting；isQA=是否为插播问答 */
+async function speak(text, isQA){
+  qaMode = !!isQA;
+  setStatus(isQA ? '回答提问' : '发送中', text, true);
+  addLog(text + (isQA ? '  [问答]' : ''), false);
+  /* 估算这句音频时长(英文约14字符/秒)+TTS合成2.5s，作为SSE失效时的兜底 */
+  const estMs = Math.max(5000, text.length / 14 * 1000 + 3500);
+  awaiting = { text:text, at:Date.now() };
+  try {
+    await postHuman(text);
+  } catch (err) {
+    addLog(text, true, err.message);
+    onSentenceDone();
+    return;
+  }
+  clearTimeout(doneTimer);
+  doneTimer = setTimeout(() => onSentenceDone(), estMs);
+}
+
+/* 一句播完(SSE end 或兜底超时)：优先问答，其次脚本下一句 */
+function onSentenceDone(){
+  if (!awaiting) return;
+  awaiting = null;
+  clearTimeout(doneTimer);
+  if (paused) return;
+
+  if (qaQueue.length){
+    const q = qaQueue.shift();
+    speak(q, true);
+    return;
+  }
+  if (!running) return;
+  if (cursor >= items.length){
+    running = false; paused = false;
+    setButtons();
+    setStatus('已全部完成', total + ' 条话术 + 问答已播完', false);
+    return;
+  }
+  /* 脚本句：说完后再留一个自然停顿(取刚播完这句的 || 间隔)，再推进到下一句 */
+  const done = items[cursor];
+  const baseGap = done && done.gap != null ? done.gap : (parseFloat($('gap').value) || 2.5);
+  timer = setTimeout(() => {
+    timer = null;
+    if (!running || paused) return;
+    cursor++; updateProgress();
+    if (cursor >= items.length){
+      running = false; paused = false; setButtons();
+      setStatus('已全部完成', total + ' 条话术 + 问答已播完', false);
+      return;
+    }
+    speak(items[cursor].text, false);
+  }, Math.max(300, baseGap * 1000));
+  setStatus('停顿 ' + baseGap.toFixed(1) + 's', '说完这句后继续', true);
+}
+
+/* 订阅 SSE：TTS 真正播完时触发 onSentenceDone */
+function startEventStream(){
+  if (es) try { es.close(); } catch(e){}
+  try {
+    es = new EventSource('/speak-events');
+    es.onmessage = ev => {
+      let d; try { d = JSON.parse(ev.data); } catch(e){ return; }
+      if (d.status === 'end' && awaiting) onSentenceDone();
+    };
+  } catch(e){}
+}
+
+/* 问答插队：当前空闲则立即播，正在播则排队，等当前句说完再播 */
+function enqueueQA(text){
+  if (!awaiting && !timer && qaQueue.length === 0){
+    speak(text, true);
+  } else {
+    qaQueue.push(text);
+    setStatus('提问已排队', '当前句说完后回答', true);
+  }
+}
+
 function startQueue(){
-  if (running && paused){ paused = false; setButtons(); tick(); return; }
+  if (running && paused){ paused = false; setButtons();
+    if (!awaiting && !timer) tick(); return; }
   items = parseScript();
   if (!items.length){ setStatus('没有内容','请先在上方输入每行一条弹幕'); return; }
+  qaQueue = []; awaiting = null; clearTimeout(doneTimer); clearTimeout(timer);
   cursor = 0; total = items.length; running = true; paused = false;
   setButtons(); updateProgress();
-  setStatus('准备发送', '', true);
+  startEventStream();
   tick();
 }
 
 function togglePause(){
   if (!running) return;
   paused = !paused;
-  if (paused){ clearTimeout(timer); setStatus('已暂停','点击继续恢复', false); }
-  else setStatus('运行中','', true);
+  if (paused){ clearTimeout(timer); timer = null; setStatus('已暂停','点击继续恢复', false); }
+  else { setStatus('运行中','', true);
+    if (!awaiting && !timer) tick(); }
   setButtons();
-  if (!paused) tick();
 }
 
 function stopQueue(){
   running = false; paused = false;
   clearTimeout(timer); timer = null;
+  clearTimeout(doneTimer); awaiting = null; qaQueue = [];
   setButtons();
   setStatus('已停止', '已发送 ' + cursor + ' 条，共 ' + total + ' 条', false);
   $('bar').style.width = '0%';
@@ -1094,28 +1178,12 @@ async function tick(){
   if (cursor >= items.length){
     running = false; paused = false;
     setButtons();
-    setStatus('已全部完成', total + ' 条弹幕已发送完毕', false);
+    setStatus('已全部完成', total + ' 条话术已发送完毕', false);
     return;
   }
   const it = items[cursor];
-  const baseGap = it.gap != null ? it.gap : (parseFloat($('gap').value) || 2.5);
-  const jit = Math.max(0, parseFloat($('jitter').value) || 0);
-
-  setStatus('发送中 ' + (cursor+1) + '/' + total, it.text, true);
-  try {
-    await postHuman(it.text);
-    addLog(it.text, false);
-  } catch (err) {
-    addLog(it.text, true, err.message);
-  }
-  cursor++;
-  updateProgress();
-  if (!running || paused) return;
-
-  const wait = Math.max(0.3, baseGap + (Math.random()*2-1)*jit);
-  setStatus('下一条 ' + wait.toFixed(1) + 's 后',
-            cursor < total ? items[cursor].text : '（最后一条已发完）', true);
-  timer = setTimeout(tick, wait*1000);
+  await speak(it.text, false);
+  /* cursor 在 onSentenceDone 的停顿回调里递增 */
 }
 
 function clearAll(){
@@ -1437,6 +1505,27 @@ async def human(req):
             return web.Response(text=await r.text())
 
 
+async def speak_events(req):
+    """把 8010 的 TTS 事件流(SSE)代理给前端，供前端精确判断'这句已播完'。
+    事件形如 data: {"status":"end","text":"..."} 。"""
+    resp = web.StreamResponse(headers={
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "Access-Control-Allow-Origin": "*",
+    })
+    await resp.prepare(req)
+    timeout = ClientTimeout(total=None, sock_read=None)
+    try:
+        async with ClientSession(timeout=timeout) as s:
+            async with s.get("http://127.0.0.1:8010/sse?sessionid=0") as r:
+                async for line in r.content:
+                    await resp.write(line)
+    except (ConnectionResetError, asyncio.CancelledError, Exception):
+        pass
+    return resp
+
+
 async def on_startup(app):
     await broadcaster.start()
 
@@ -1447,5 +1536,6 @@ app.router.add_get("/live/{path:.*}", stream)
 app.router.add_get("/flv/status", flv_status)
 app.router.add_get("/flv/{path:.*}", flv)
 app.router.add_post("/human", human)
+app.router.add_get("/speak-events", speak_events)
 app.on_startup.append(on_startup)
 web.run_app(app, port=8186)
