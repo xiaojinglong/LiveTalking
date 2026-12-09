@@ -1160,9 +1160,19 @@ function saveScript(){
   /* ?demo=1：英文直播测试演示，注入 30 分钟脚本并设好间隔 */
   const q = new URLSearchParams(location.search);
   if (q.get('demo') === '1'){
-    $('script').value = DEMO_EN_SCRIPT;
+    /* 英文演示：按每句字符数重算间隔，确保每句说完再进下一句；跳过 PAUSE 提示行 */
+    const _rows = DEMO_EN_SCRIPT.split('\n').filter(s => s.trim() && !/^\s*\(PAUSE/i.test(s));
+    $('script').value = _rows.map(s => {
+      const m = s.match(/^(.*?)\s*\|\|\s*[\d.]+\s*$/);
+      const txt = (m ? m[1] : s).trim();
+      /* EdgeTTS en-US-AriaNeural 实测约 14 字符/秒；每句后留 4.5s 自然停顿（看弹幕/过款），
+         保证说完再进下一句，整体约 29-30 分钟 */
+      const sec = Math.max(6, txt.length / 14 + 4.5);
+      return txt + ' || ' + sec.toFixed(1);
+    }).join('\n');
     $('gap').value = '4.5';
     $('jitter').value = '0';
+    $('interrupt').checked = false;  /* 关键：不打断，让每句完整播完 */
     updateLineCount();
     /* 演示模式：先用一次真实点击解锁浏览器音频，再自动开声音 + 自动开播 */
     (function(){
