@@ -1164,6 +1164,26 @@ function saveScript(){
     $('gap').value = '4.5';
     $('jitter').value = '0';
     updateLineCount();
+    /* 演示模式：先用一次真实点击解锁浏览器音频，再自动开声音 + 自动开播 */
+    (function(){
+      const gate = document.createElement('div');
+      gate.id = 'demoGate';
+      gate.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(8,9,14,.88);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:24px';
+      gate.innerHTML = '<div style="max-width:440px;width:100%;background:linear-gradient(160deg,#1b1e2b,#12141d);border:1px solid #2c3040;border-radius:20px;padding:34px 30px;text-align:center;box-shadow:0 24px 70px rgba(0,0,0,.6)">'
+        + '<div style="font-size:12px;letter-spacing:2px;color:#8b83ff;font-weight:700;margin-bottom:10px">SHOPEE LIVE DEMO</div>'
+        + '<div style="font-size:23px;color:#fff;font-weight:800;line-height:1.35;margin-bottom:12px">英文直播演示<br>30 分钟 · 20 款产品</div>'
+        + '<div style="font-size:13px;color:#9aa0b4;line-height:1.9;margin-bottom:26px">含开场白、逐款讲解、5 次问答插入与返场收尾<br>点击下方按钮开启声音并自动开播</div>'
+        + '<button id="demoStart" style="width:100%;border:0;border-radius:12px;padding:15px 0;font-size:16px;font-weight:800;color:#fff;cursor:pointer;background:linear-gradient(135deg,#6a5cff,#8b5cf6);box-shadow:0 8px 24px rgba(108,92,255,.4)">开启声音并演示</button>'
+        + '<div style="font-size:12px;color:#6b7086;margin-top:14px">建议先调好系统音量 · 演示中可暂停/继续</div>'
+        + '</div>';
+      document.body.appendChild(gate);
+      document.getElementById('demoStart').addEventListener('click', function(){
+        setSound(true);
+        try { v.play().catch(function(){}); } catch(e){}
+        gate.style.display = 'none';
+        startQueue();
+      }, { once:true });
+    })();
     return;
   }
   let saved = null;
