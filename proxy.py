@@ -159,6 +159,38 @@ body.theater .screen.fill video{width:auto;height:100%;max-width:100%;max-height
     radial-gradient(80% 72% at 50% 50%,transparent 52%,rgba(0,0,0,.38) 100%);
 }
 .screen video{position:relative;z-index:2;max-width:100%;max-height:100%;object-fit:contain;display:block}
+/* ── 产品展示卡：拿起→展示→放下 三段动画 ── */
+.prod-card{
+  position:absolute;z-index:6;right:16px;bottom:70px;width:168px;
+  background:linear-gradient(155deg,rgba(28,31,42,.96),rgba(16,18,26,.96));
+  border:1px solid rgba(139,131,255,.5);border-radius:14px;padding:12px 12px 11px;
+  box-shadow:0 16px 44px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.04) inset;
+  opacity:0;transform:translateY(28px) scale(.82);pointer-events:none;
+  transition:opacity .38s ease,transform .5s cubic-bezier(.18,.9,.3,1.3);
+  backdrop-filter:blur(10px);
+}
+.prod-card.show{opacity:1;transform:translateY(0) scale(1)}       /* 展示 */
+.prod-card.hold{transform:translateY(-4px) scale(1.04)}           /* 拿起举起的微动 */
+.prod-card.gone{opacity:0;transform:translateY(20px) scale(.7)}    /* 放下 */
+.prod-card .pc-top{display:flex;align-items:center;gap:9px;margin-bottom:9px}
+.prod-card .pc-ic{width:38px;height:38px;flex:0 0 38px;border-radius:9px;
+  background:linear-gradient(135deg,rgba(106,92,255,.28),rgba(139,92,246,.16));
+  border:1px solid rgba(139,131,255,.35);display:flex;align-items:center;justify-content:center}
+.prod-card .pc-ic svg{width:22px;height:22px;stroke:#b9b2ff;fill:none;stroke-width:1.7;
+  stroke-linecap:round;stroke-linejoin:round}
+.prod-card .pc-no{font-size:10px;letter-spacing:1px;color:#8b83ff;font-weight:800}
+.prod-card .pc-zh{font-size:13px;color:#fff;font-weight:750;line-height:1.25;margin-top:2px}
+.prod-card .pc-en{font-size:9.5px;color:#8b90a6;line-height:1.2;margin-top:1px}
+.prod-card .pc-price{display:flex;align-items:baseline;gap:6px;padding-top:8px;
+  border-top:1px solid rgba(255,255,255,.08)}
+.prod-card .pc-now{font-size:19px;color:#ff5d6c;font-weight:850;font-variant-numeric:tabular-nums}
+.prod-card .pc-was{font-size:10px;color:#6b7086;text-decoration:line-through}
+.prod-card .pc-tag{margin-left:auto;font-size:9px;color:#ffd36b;background:rgba(255,211,107,.12);
+  padding:2px 6px;border-radius:5px;font-weight:700}
+.prod-card .pc-live{display:flex;align-items:center;gap:5px;font-size:9px;color:#ff6b7a;margin-bottom:7px;font-weight:700}
+.prod-card .pc-live i{width:6px;height:6px;border-radius:50%;background:#ff4d5e;
+  box-shadow:0 0 0 0 rgba(255,77,94,.6);animation:pcpulse 1.6s infinite}
+@keyframes pcpulse{0%{box-shadow:0 0 0 0 rgba(255,77,94,.55)}70%{box-shadow:0 0 0 7px rgba(255,77,94,0)}100%{box-shadow:0 0 0 0 rgba(255,77,94,0)}}
 /* 裁切填满：竖屏画面放大到无黑边（会裁掉上下） */
 .screen.fill video{width:100%;height:100%;max-width:none;max-height:none;object-fit:cover}
 .screen.idle video{opacity:0}
@@ -487,6 +519,15 @@ kbd{
         <div class="lat-chip" id="latChip"><span class="dot"></span><span id="latText">连接中…</span></div>
         <button class="exit-full" onclick="toggleFull()">✕ 退出满屏</button>
 
+        <!-- 产品展示卡：拿起→展示→放下 -->
+        <div class="prod-card" id="prodCard">
+          <div class="pc-live"><i></i>链接已上架</div>
+          <div class="pc-top">
+            <div class="pc-ic"><svg viewBox="0 0 24 24" id="pcIcon"></svg></div>
+            <div><div class="pc-no" id="pcNo">LINK 1</div><div class="pc-zh" id="pcZh">—</div><div class="pc-en" id="pcEn">—</div></div>
+          </div>
+          <div class="pc-price"><span class="pc-now" id="pcNow">—</span><span class="pc-was" id="pcWas">—</span><span class="pc-tag">限时5折</span></div>
+        </div>
         <!-- 画面内浮层：状态 + 单条快发 -->
         <div class="stage-dock">
           <div class="dock-pills">
@@ -1066,11 +1107,12 @@ function setStatus(label, text, active){
 /* speak: 发送一句并登记 awaiting；isQA=是否为插播问答 */
 async function speak(text, isQA){
   qaMode = !!isQA;
-  setStatus(isQA ? '回答提问' : '发送中', text, true);
+  /* 展示不在这里更新：等 SSE status:start（语音真正开始播）再显示，保证音画同步 */
+  setStatus(isQA ? '准备回答' : '准备中', '语音合成中…', true);
   addLog(text + (isQA ? '  [问答]' : ''), false);
   /* 估算这句音频时长(英文约14字符/秒)+TTS合成2.5s，作为SSE失效时的兜底 */
   const estMs = Math.max(5000, text.length / 14 * 1000 + 3500);
-  awaiting = { text:text, at:Date.now() };
+  awaiting = { text:text, at:Date.now(), isQA:!!isQA };
   try {
     await postHuman(text);
   } catch (err) {
@@ -1097,7 +1139,7 @@ function onSentenceDone(){
   if (!running) return;
   if (cursor >= items.length){
     running = false; paused = false;
-    setButtons();
+    setButtons(); hideProduct();
     setStatus('已全部完成', total + ' 条话术 + 问答已播完', false);
     return;
   }
@@ -1109,13 +1151,53 @@ function onSentenceDone(){
     if (!running || paused) return;
     cursor++; updateProgress();
     if (cursor >= items.length){
-      running = false; paused = false; setButtons();
+      running = false; paused = false; setButtons(); hideProduct();
       setStatus('已全部完成', total + ' 条话术 + 问答已播完', false);
       return;
     }
     speak(items[cursor].text, false);
   }, Math.max(300, baseGap * 1000));
   setStatus('停顿 ' + baseGap.toFixed(1) + 's', '说完这句后继续', true);
+}
+
+/* ── 产品卡三段动画：拿起→展示→放下 ── */
+let pcHoldTimer = null, pcHideTimer = null;
+function showProduct(n){
+  const p = PRODUCTS[n];
+  const card = $('prodCard');
+  if (!p || !card) return;
+  clearTimeout(pcHoldTimer); clearTimeout(pcHideTimer);
+  $('pcNo').textContent = 'LINK ' + n;
+  $('pcZh').textContent = p.zh;
+  $('pcEn').textContent = p.en;
+  $('pcNow').textContent = p.price;
+  $('pcWas').textContent = '原价 ¥' + Math.round(parseInt(p.price.replace(/[^\d]/g,'')) / 0.5);
+  $('pcIcon').innerHTML = '<path d="' + p.ic + '"/>';
+  card.className = 'prod-card';       /* 重置 */
+  void card.offsetWidth;              /* 触发重排，保证动画重放 */
+  /* 拿起：从下方弹入；约0.5s后进入展示微动(hold) */
+  card.classList.add('show');
+  pcHoldTimer = setTimeout(() => card.classList.add('hold'), 480);
+}
+function hideProduct(){
+  const card = $('prodCard');
+  if (!card || !card.classList.contains('show')) return;
+  clearTimeout(pcHoldTimer);
+  /* 放下：缩小淡出 */
+  card.classList.remove('hold');
+  card.classList.add('gone');
+  pcHideTimer = setTimeout(() => card.classList.remove('show','gone'), 420);
+}
+/* 根据正在播的话术文本，决定拿起/展示/放下产品卡 */
+function handleProductCue(text){
+  if (!text) return;
+  /* 上车句：Number N, XXX, is live on link N → 拿起并展示 */
+  let m = text.match(/^Number\s+(\d+),[^*]+?is live on link/i);
+  if (m){ showProduct(parseInt(m[1])); return; }
+  /* 过款句：Missed it? ... number N is even better → 放下当前款 */
+  if (/^Missed it\?/i.test(text)){ hideProduct(); return; }
+  /* 收尾 → 放下 */
+  if (/wrap on our twenty|That's everything for today|See you next time/i.test(text)){ hideProduct(); return; }
 }
 
 /* 订阅 SSE：TTS 真正播完时触发 onSentenceDone */
@@ -1125,6 +1207,12 @@ function startEventStream(){
     es = new EventSource('/speak-events');
     es.onmessage = ev => {
       let d; try { d = JSON.parse(ev.data); } catch(e){ return; }
+      /* status:start = 语音真正开始播这句话的瞬间，此刻才更新展示 → 音字同步 */
+      if (d.status === 'start'){
+        const isQA = awaiting ? awaiting.isQA : qaMode;
+        setStatus(isQA ? '正在回答' : '正在讲', d.text || '', true);
+        if (!isQA) handleProductCue(d.text || '');   /* 产品拿放展示，只跟脚本走，不跟问答 */
+      }
       if (d.status === 'end' && awaiting) onSentenceDone();
     };
   } catch(e){}
@@ -1165,6 +1253,8 @@ function stopQueue(){
   running = false; paused = false;
   clearTimeout(timer); timer = null;
   clearTimeout(doneTimer); awaiting = null; qaQueue = [];
+  hideProduct();
+  if (es) try { es.close(); es = null; } catch(e){}
   setButtons();
   setStatus('已停止', '已发送 ' + cursor + ' 条，共 ' + total + ' 条', false);
   $('bar').style.width = '0%';
@@ -1177,7 +1267,7 @@ async function tick(){
   if (!running || paused) return;
   if (cursor >= items.length){
     running = false; paused = false;
-    setButtons();
+    setButtons(); hideProduct();
     setStatus('已全部完成', total + ' 条话术已发送完毕', false);
     return;
   }
@@ -1211,6 +1301,30 @@ document.addEventListener('keydown', e => {
 
 /* 本地保存 */
 const DEMO_EN_SCRIPT = "Welcome to the livestream, everyone! I'm your host, and today we have twenty incredible deals. || 4\nIf you're just joining us, hit that follow button so you don't miss a single deal. || 3\nWe're giving away a free gift with every single product today — yes, all twenty. || 3\nDrop a hi in the chat and let me know where you're watching from. || 3\nGrab a snack, get comfortable — this is going to be a fun hour. || 3\nEvery product is hand-picked and the prices are only good while we're live. || 3\nQuestions? Just leave them in the chat and I'll answer them as we go. || 3.5\nAlright, are you ready? Let's start with number one. || 3\nNumber one — but wait, before we start, I want to show you something. || 3.5\nThis is the one you've all been asking about. Let's open the first link now. || 3\nNumber 1, Power Bank, is live on link 1. We only have fifty units. || 3.5\nEver run out of battery before lunch? || 3\nTwenty thousand milliamp hours — that's two full charges for any phone. || 3.5\nTwenty-two point five watt fast charge gets you back to fifty percent in thirty minutes. || 3.5\nIt's airline approved, so you can take it anywhere. || 3.5\nRetail is 158, but today it's just 79 — that's half price. || 3.5\nOrder now and we'll throw in a free fast charging cable. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 2 is even better. || 3\nNumber 2, Wireless Earbuds, is live on link 2. We only have fifty units. || 3.5\nTired of the noise on your commute? || 3\nActive noise cancelling shuts out the train, the bus, everything. || 3.5\nSix hours on one charge, plus twenty-four more with the case. || 3.5\nThe fit is snug and they won't fall out when you run. || 3.5\nRetail is 198, but today it's just 99 — that's half price. || 3.5\nOrder now and we'll throw in a carrying pouch. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 3 is even better. || 3\nNumber 3, 3-in-1 Cable, is live on link 3. We only have fifty units. || 3.5\nStill carrying three different cables? || 3\nOne cable charges all three — USB-C, Lightning, and Micro USB. || 3.5\nIt's braided nylon, so it won't fray or break after months of use. || 3.5\nTwo meters long, so you can use it from the back seat. || 3.5\nRetail is 58, but today it's just 29 — that's half price. || 3.5\nOrder now and we'll throw in nothing — the price is already crazy. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 4 is even better. || 3\nNumber 4, Mini Fan, is live on link 4. We only have fifty units. || 3.5\nToo hot at your desk right now? || 3\nBrushless motor — powerful airflow but almost silent. || 3.5\nTwelve hours on low, and it fits right in your bag. || 3.5\nThree speed settings, and the lowest one is barely noticeable. || 3.5\nRetail is 98, but today it's just 49 — that's half price. || 3.5\nOrder now and we'll throw in a USB charging cord. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 5 is even better. || 3\n(PAUSE — insert Q&A from director card, then resume) || 3\nNumber 5, Smart Watch, is live on link 5. We only have fifty units. || 3.5\nWant to track your health all day? || 3\nContinuous heart rate and blood oxygen monitoring, right on your wrist. || 3.5\nSeven-day battery life — charge it once a week, not once a day. || 3.5\nIt tracks over twenty sports modes and syncs with your phone. || 3.5\nRetail is 798, but today it's just 399 — that's half price. || 3.5\nOrder now and we'll throw in a spare strap. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 6 is even better. || 3\nNumber 6, Thermos Cup, is live on link 6. We only have fifty units. || 3.5\nStill drinking cold tea at noon? || 3\nDouble-wall vacuum insulation keeps drinks hot for twelve hours. || 3.5\nCold drinks stay cold for a full twenty-four hours. || 3.5\nFive hundred milliliters — the perfect size for your bag. || 3.5\nRetail is 178, but today it's just 89 — that's half price. || 3.5\nOrder now and we'll throw in a cleaning brush. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 7 is even better. || 3\nNumber 7, Storage Box, is live on link 7. We only have fifty units. || 3.5\nIs your desk buried under clutter? || 3\nFive compartments — pens, cables, phones, all in one place. || 3.5\nIt folds flat when not in use, so it saves space. || 3.5\nThe bamboo lid looks great on any desk. || 3.5\nRetail is 138, but today it's just 69 — that's half price. || 3.5\nOrder now and we'll throw in a phone stand. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 8 is even better. || 3\nNumber 8, Aroma Diffuser, is live on link 8. We only have fifty units. || 3.5\nIs the dry air hurting your skin? || 3\nUltrasonic mist runs almost silently — you won't hear it at night. || 3.5\nEight hours of continuous mist on a single fill. || 3.5\nAutomatic shut-off when the water runs out, so it's safe. || 3.5\nRetail is 278, but today it's just 139 — that's half price. || 3.5\nOrder now and we'll throw in a bottle of essential oil. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 9 is even better. || 3\n(PAUSE — insert Q&A from director card, then resume) || 3\nNumber 9, Portable Blender, is live on link 9. We only have fifty units. || 3.5\nWant fresh juice at the gym? || 3\nSix stainless steel blades crush ice and frozen fruit in seconds. || 3.5\nUSB rechargeable — charge it in your car or with a power bank. || 3.5\nThree hundred eighty milliliters, the perfect single serving. || 3.5\nRetail is 198, but today it's just 99 — that's half price. || 3.5\nOrder now and we'll throw in a recipe ebook. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 10 is even better. || 3\nNumber 10, Car Charger, is live on link 10. We only have fifty units. || 3.5\nNeed to charge two devices on the road? || 3\nDual ports deliver forty-eight watts total — charge two devices at once. || 3.5\nSmart chip protects against overcharging and overheating. || 3.5\nThe compact body sits flush with your car's console. || 3.5\nRetail is 138, but today it's just 69 — that's half price. || 3.5\nOrder now and we'll throw in a short charging cable. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 11 is even better. || 3\nNumber 11, Eye-protection Lamp, is live on link 11. We only have fifty units. || 3.5\nReading at night hurting your eyes? || 3\nFlicker-free LED light — no strain even after hours of reading. || 3.5\nThree color temperatures and five brightness levels. || 3.5\nThe arm adjusts fully, so you can aim the light exactly where you need it. || 3.5\nRetail is 318, but today it's just 159 — that's half price. || 3.5\nOrder now and we'll throw in a desk clamp. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 12 is even better. || 3\nNumber 12, Makeup Mirror, is live on link 12. We only have fifty units. || 3.5\nCan't see clearly when doing makeup? || 3\nBuilt-in LED ring light gives you studio-quality lighting anywhere. || 3.5\nThree times magnification on one side for the details. || 3.5\nIt folds flat and runs on USB — perfect for travel. || 3.5\nRetail is 158, but today it's just 79 — that's half price. || 3.5\nOrder now and we'll throw in a travel pouch. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 13 is even better. || 3\n(PAUSE — insert Q&A from director card, then resume) || 3\nNumber 13, Face Mask Set, is live on link 13. We only have fifty units. || 3.5\nWant glowing skin on a budget? || 3\nTen masks in five different formulas — hydration, brightening, calming, and more. || 3.5\nEach one is soaked in twenty-five milliliters of essence. || 3.5\nDermatologist tested, gentle enough for sensitive skin. || 3.5\nRetail is 138, but today it's just 69 — that's half price. || 3.5\nOrder now and we'll throw in two extra masks. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 14 is even better. || 3\nNumber 14, Hand Cream Set, is live on link 14. We only have fifty units. || 3.5\nHands dry and cracked this winter? || 3\nFour travel-sized tubes in four beautiful scents. || 3.5\nNon-greasy formula absorbs in seconds — no sticky residue. || 3.5\nShea butter and vitamin E repair dry, cracked skin overnight. || 3.5\nRetail is 118, but today it's just 59 — that's half price. || 3.5\nOrder now and we'll throw in a lip balm. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 15 is even better. || 3\nNumber 15, Tote Bag, is live on link 15. We only have fifty units. || 3.5\nNeed a bag that fits everything? || 3\nFits a fifteen-inch laptop, plus your books, bottle, and lunch. || 3.5\nWater-resistant fabric keeps your stuff dry in the rain. || 3.5\nReinforced straps hold up to fifteen kilos. || 3.5\nRetail is 238, but today it's just 119 — that's half price. || 3.5\nOrder now and we'll throw in a small pouch. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 16 is even better. || 3\nNumber 16, Kitchen Scale, is live on link 16. We only have fifty units. || 3.5\nBaking but your portions are always off? || 3\nPrecision to the point one gram — perfect for baking and coffee. || 3.5\nTare function lets you zero out the bowl instantly. || 3.5\nIt runs on two AAA batteries that last for months. || 3.5\nRetail is 78, but today it's just 39 — that's half price. || 3.5\nOrder now and we'll throw in a measuring spoon set. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 17 is even better. || 3\n(PAUSE — insert Q&A from director card, then resume) || 3\nNumber 17, Phone Stand, is live on link 17. We only have fifty units. || 3.5\nTired of holding your phone while watching? || 3\nFully adjustable — portrait or landscape, any angle you want. || 3.5\nFolds flat to the size of a credit card. || 3.5\nRubber pads keep your phone steady and scratch-free. || 3.5\nRetail is 118, but today it's just 59 — that's half price. || 3.5\nOrder now and we'll throw in a cleaning cloth. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 18 is even better. || 3\nNumber 18, Bluetooth Speaker, is live on link 18. We only have fifty units. || 3.5\nWant big sound in a small package? || 3\nThree-sixty degree sound fills the room from a tiny speaker. || 3.5\nIPX7 waterproof — take it to the pool or the shower. || 3.5\nPair two together for true stereo sound. || 3.5\nRetail is 338, but today it's just 169 — that's half price. || 3.5\nOrder now and we'll throw in a carrying strap. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 19 is even better. || 3\nNumber 19, Travel Pouch Set, is live on link 19. We only have fifty units. || 3.5\nCan't find anything in your suitcase? || 3\nSeven pieces in different sizes — organize everything from socks to cables. || 3.5\nMesh windows let you see exactly what's inside. || 3.5\nWater-resistant and lightweight, so it won't weigh you down. || 3.5\nRetail is 98, but today it's just 49 — that's half price. || 3.5\nOrder now and we'll throw in a luggage tag. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nMissed it? Don't worry — number 20 is even better. || 3\n(PAUSE — insert Q&A from director card, then resume) || 3\nNumber 20, Flagship Phone, is live on link 20. We only have fifty units. || 3.5\nReady for the main event? || 3\nFlagship processor, six-point seven inch AMOLED display, and a five thousand milliamp battery. || 3.5\nFifty megapixel main camera with optical image stabilization — studio-quality photos. || 3.5\nTwo thousand dollars less than retail, and only available right now. || 3.5\nRetail is 3998, but today it's just 1999 — that's half price. || 3.5\nOrder now and we'll throw in free earbuds and a case. || 3.5\nIf you want it, type 'sold' in the chat — let me see who's serious. || 3.5\nThat's a wrap on our twenty products — but stay tuned for the rebuy round! || 3.5\nWe're entering the rebuy round — the three most popular items are back! || 3.5\nNumber one, the power bank — if you missed it, link one is open again for thirty units. || 3\nAnd the smart watch, link five — same price as before, but only for the next two minutes. || 3\nDon't sleep on the earbuds either — they sold out in the first five minutes. || 3\nIf you already ordered, thank you. Your gifts are automatically included. || 3\nThat's everything for today — thank you so much for spending this hour with me. || 4\nIf you enjoyed this, hit follow so you're notified of our next live. || 3.5\nAll orders ship within forty-eight hours, and tracking will be in your inbox. || 3\nAny questions after the show, just message us — we answer every single one. || 3\nSee you next time everyone. Bye bye! || 4\n";
+
+/* 20 款产品数据：英文名(匹配话术) / 中文名 / 价格 / SVG图标path */
+const PRODUCTS = {
+ 1:{en:'Power Bank',zh:'快充移动电源',price:'¥79',ic:'M7 4h10v16H7z M9 8h6 M9 12h6 M11 16h2'},
+ 2:{en:'Wireless Earbuds',zh:'无线降噪耳机',price:'¥99',ic:'M8 6a4 4 0 0 0-4 4v6a2 2 0 0 0 4 0v-4 M16 6a4 4 0 0 1 4 4v6a2 2 0 0 1-4 0v-4'},
+ 3:{en:'3-in-1 Cable',zh:'三合一数据线',price:'¥29',ic:'M6 3v8 M12 3v10 M18 3v6 M4 11h4 M10 13h4 M16 9h4'},
+ 4:{en:'Mini Fan',zh:'静音小风扇',price:'¥49',ic:'M12 12m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0 M12 10V4 M12 14v6 M6 12H3 M18 12h3'},
+ 5:{en:'Smart Watch',zh:'智能运动手表',price:'¥399',ic:'M7 8h10v9H7z M9 8V4h6v4 M9 17v4h6v-4'},
+ 6:{en:'Thermos Cup',zh:'保温杯',price:'¥89',ic:'M8 4h8v14a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2z M8 8h8 M10 3h4'},
+ 7:{en:'Storage Box',zh:'桌面收纳盒',price:'¥69',ic:'M4 8h16v11H4z M4 8l2-4h12l2 4 M9 12h6'},
+ 8:{en:'Aroma Diffuser',zh:'香薰加湿器',price:'¥139',ic:'M9 9h6l2 11H7z M10 5c0 2 4 2 4 0 M12 12c-2 2 2 3 0 5'},
+ 9:{en:'Portable Blender',zh:'便携榨汁杯',price:'¥99',ic:'M8 7h8l-1 12H9z M9 4h6v3H9z M11 11h2'},
+ 10:{en:'Car Charger',zh:'双口车载充电器',price:'¥69',ic:'M9 7h6v10H9z M11 4h2v3h-2z M10 10h1 M13 10h1'},
+ 11:{en:'Eye-protection Lamp',zh:'护眼台灯',price:'¥159',ic:'M6 4h8v3H6z M9 7l-2 6 M6 19h10 M12 13l3 6'},
+ 12:{en:'Makeup Mirror',zh:'LED化妆镜',price:'¥79',ic:'M12 3a7 7 0 1 0 0 14a7 7 0 0 0 0-14 M12 17v4 M9 21h6'},
+ 13:{en:'Face Mask Set',zh:'面膜套装',price:'¥69',ic:'M6 6h12v12H6z M9 10h6 M9 13h6 M9 16h4'},
+ 14:{en:'Hand Cream Set',zh:'护手霜套装',price:'¥59',ic:'M7 6h7v13H7z M14 9h3v10h-3z M9 3h3v3H9z'},
+ 15:{en:'Tote Bag',zh:'大容量托特包',price:'¥119',ic:'M5 8h14v12H5z M9 8V5h6v3 M9 13h6'},
+ 16:{en:'Kitchen Scale',zh:'精准厨房秤',price:'¥39',ic:'M5 6h14v13H5z M9 11h6 M12 9v6'},
+ 17:{en:'Phone Stand',zh:'折叠手机支架',price:'¥59',ic:'M8 4h8v12H8z M6 20l6-4 6 4'},
+ 18:{en:'Bluetooth Speaker',zh:'防水蓝牙音箱',price:'¥169',ic:'M6 7h12v10H6z M9 12h1 M13 12h2'},
+ 19:{en:'Travel Pouch Set',zh:'旅行收纳袋套装',price:'¥49',ic:'M5 7h14v11H5z M8 7V4h8v3 M9 12h6'},
+ 20:{en:'Flagship Phone',zh:'旗舰智能手机',price:'¥1999',ic:'M8 3h8v18H8z M10 5h4 M11 19h2'}
+};
 
 const DEFAULT_SCRIPT = [
   '欢迎来到直播间，我是主播小雅，今天带来一款超值手机',
