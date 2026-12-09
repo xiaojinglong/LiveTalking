@@ -1,0 +1,2 @@
+# 脚本一律以 LF 存盘，避免 Windows checkout 转 CRLF 后在 Linux 上出现 $'\r' 报错
+*.sh text eol=lf
