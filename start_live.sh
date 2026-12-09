@@ -5,6 +5,17 @@ export AVATAR_NAME=小雅  # 页面显示的主播名
 export IDLE_FRAME_IDX=178  # 无弹幕时固定的待机帧(嘴不动)，-1=循环
 export IDLE_MODE=lip  # 静音待机：lip=保留微动+嘴闭合；static=定格一帧
 
+# 语言切换：zh=中文(sherpa 本地女声 sid50) / en=英文(EdgeTTS 微软女声 Aria)
+# 英文演示用 EdgeTTS：本地 aishell3 模型读英文会 OOV 全部丢弃，只能合成静音。
+export LANG_MODE=${LANG_MODE:-en}
+if [ "$LANG_MODE" = "en" ]; then
+  export TTS_ENGINE=edgetts
+  export TTS_VOICE=en-US-AriaNeural
+else
+  export TTS_ENGINE=sherpa-onnx
+  export TTS_VOICE=zh-CN-YunxiaNeural
+fi
+
 # 1. 流媒体服务器
 cd /opt/data/stream && nohup ./mediamtx mediamtx.yml > mediamtx.log 2>&1 &
 sleep 2
@@ -12,7 +23,7 @@ sleep 2
 # 2. LiveTalking（必须 max_session=1）
 cd /opt/data/LiveTalking
 nohup "$PY" app.py --transport rtcpush --push_url http://127.0.0.1:8890/live/stream/whip \
-  --model wav2lip --avatar_id wav2lip_avatar_lady --batch_size 2 --tts sherpa-onnx \
+  --model wav2lip --avatar_id wav2lip_avatar_lady --batch_size 2 --tts $TTS_ENGINE --REF_FILE $TTS_VOICE \
   --max_session 1 --listenport 8010 > app.log 2>&1 &
 
 # 3. 等流真正就绪再启动转码，避免 RTSP 404 导致 ffmpeg 退出

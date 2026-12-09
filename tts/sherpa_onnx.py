@@ -28,13 +28,35 @@ class SherpaOnnxTTS(BaseTTS):
         self.speed = float(os.environ.get("SHERPA_TTS_SPEED", "1.0"))
         num_threads = int(os.environ.get("SHERPA_TTS_THREADS", "4"))
 
+        # 自动识别模型：中文 aishell3 用 lexicon.txt；英文 piper 用 espeak-ng-data。
+        # 通过 SHERPA_TTS_MODEL_FILE 指定具体 onnx，留空则按目录推断。
+        model_file = os.environ.get("SHERPA_TTS_MODEL_FILE", "").strip()
+        if not model_file:
+            for cand in ("vits-aishell3.onnx", "en_US-amy-low.onnx"):
+                fp = os.path.join(model_dir, cand)
+                if os.path.isfile(fp):
+                    model_file = fp
+                    break
+        if not model_file:
+            onnx = [f for f in os.listdir(model_dir) if f.endswith(".onnx")]
+            if not onnx:
+                raise FileNotFoundError("no .onnx in " + model_dir)
+            model_file = os.path.join(model_dir, onnx[0])
+
+        vits_kwargs = dict(
+            model=model_file,
+            tokens=os.path.join(model_dir, "tokens.txt"),
+        )
+        lexicon = os.path.join(model_dir, "lexicon.txt")
+        if os.path.isfile(lexicon):
+            vits_kwargs["lexicon"] = lexicon
+        espeak = os.path.join(model_dir, "espeak-ng-data")
+        if os.path.isdir(espeak):
+            vits_kwargs["data_dir"] = espeak
+
         config = sherpa_onnx.OfflineTtsConfig(
             model=sherpa_onnx.OfflineTtsModelConfig(
-                vits=sherpa_onnx.OfflineTtsVitsModelConfig(
-                    model=os.path.join(model_dir, "vits-aishell3.onnx"),
-                    lexicon=os.path.join(model_dir, "lexicon.txt"),
-                    tokens=os.path.join(model_dir, "tokens.txt"),
-                ),
+                vits=sherpa_onnx.OfflineTtsVitsModelConfig(**vits_kwargs),
                 num_threads=num_threads,
                 provider="cpu",
             ),
