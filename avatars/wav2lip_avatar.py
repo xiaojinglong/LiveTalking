@@ -19,6 +19,8 @@
 #
 
 import math
+from functools import lru_cache
+
 import torch
 import numpy as np
 
@@ -95,6 +97,32 @@ def warm_up(batch_size,model,modelres):
     mel_batch = torch.ones(batch_size, 1, 80, 16).to(device)
     model(mel_batch, img_batch)
 
+def _smoothstep(values):
+    values = np.clip(values, 0.0, 1.0)
+    return values * values * (3.0 - 2.0 * values)
+
+
+@lru_cache(maxsize=32)
+def _lip_blend_mask(height, width):
+    # Keep the source detail around the eyes and at all crop edges. Give
+    # the lower central face full weight so the source lips do not ghost.
+    y = np.linspace(0, 1, height, dtype=np.float32)
+    x = np.linspace(0, 1, width, dtype=np.float32)
+    horizontal = _smoothstep(np.minimum(x, 1.0 - x) / 0.15)
+    vertical = _smoothstep((y - 0.35) / 0.20) * _smoothstep((1.0 - y) / 0.14)
+    mask = (vertical[:, None] * horizontal[None, :])[..., None]
+    mask.setflags(write=False)
+    return mask
+
+
+def _blend_lip_patch(source, generated):
+    alpha = _lip_blend_mask(*source.shape[:2])
+    mixed = generated.astype(np.float32) - source
+    mixed *= alpha
+    mixed += source
+    return np.rint(mixed, out=mixed).astype(np.uint8)
+
+
 @register("avatar", "wav2lip")
 class LipReal(BaseAvatar):
     @torch.no_grad()
@@ -107,6 +135,7 @@ class LipReal(BaseAvatar):
         # self.idx = 0
         # self.res_frame_queue = Queue(self.batch_size*2)
         self.model = model
+        self.soft_lip_blend = os.environ.get('WAV2LIP_SOFT_BLEND', '0') == '1'
 
         self.frame_list_cycle,self.face_list_cycle,self.coord_list_cycle = avatar
 
@@ -143,6 +172,10 @@ class LipReal(BaseAvatar):
         combine_frame = self.frame_list_cycle[idx].copy()
         y1, y2, x1, x2 = bbox
         res_frame = cv2.resize(pred_frame.astype(np.uint8),(x2-x1,y2-y1))
-        combine_frame[y1:y2, x1:x2] = res_frame
+        roi = combine_frame[y1:y2, x1:x2]
+        if self.soft_lip_blend:
+            roi[:] = _blend_lip_patch(roi, res_frame)
+        else:
+            roi[:] = res_frame
         return combine_frame
 
