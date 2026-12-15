@@ -139,18 +139,73 @@ class LipReal(BaseAvatar):
 
         self.frame_list_cycle,self.face_list_cycle,self.coord_list_cycle = avatar
 
+        self.product_frames = None
+        action_avatar = os.environ.get('PRODUCT1_VERIFIED_ACTION_AVATAR')
+        if action_avatar and action_avatar == os.environ.get('PRODUCT_ACTION_AVATAR') and action_avatar != 'wav2lip_product1_action':
+            self.product_frames = load_avatar(action_avatar)
+            sizes = tuple(map(len, self.product_frames))
+            if len(set(sizes)) != 1 or sizes[0] < 400:
+                raise ValueError(f'Invalid product action frame counts: {sizes}')
+            if self.product_frames[0][0].shape != self.frame_list_cycle[0].shape:
+                raise ValueError('Product action and main avatar video sizes must match')
+            if self.product_frames[1][0].shape != self.face_list_cycle[0].shape:
+                raise ValueError('Product action and main avatar face sizes must match')
+        self.product_pos = 0
+        self.product_phase = None
+        self.product_direction = 1
         self.asr = MelASR(opt,self)
         self.asr.warm_up()
-    
-    def inference_batch(self, index, audiofeat_batch):
-        # 这里的 index 是针对当前 avatar 的索引
-        # 返回一个 batch 的推理结果，batch 大小由 self.batch_size 决定
-        length = len(self.face_list_cycle)
-        img_batch = []
+
+    def frame_indices(self, index, length, audio_frames):
+        selected = super().frame_indices(index, length, audio_frames)
+        if self.product_frames is None:
+            return selected
+        # 25 fps: after the initial take, loop only the held position, not the pickup.
+        hold_start, hold_end = 302, 321
         for i in range(self.batch_size):
-            idx = mirror_index(length, index + i)
-            face = self.face_list_cycle[idx]
-            img_batch.append(face)
+            for frame in audio_frames[i*2:i*2+2]:
+                event = frame.userdata or {}
+                if event.get('status') != 'start':
+                    continue
+                action = event.get('product_action')
+                if action == 'lift' and self.product_phase is None:
+                    self.product_pos = 0
+                    self.product_direction = 1
+                    self.product_phase = 'lift'
+                elif action == 'lower' and self.product_phase is not None:
+                    self.product_phase = 'lower'
+            if self.product_phase is None:
+                continue
+            selected[i] = length + self.product_pos
+            if self.product_phase == 'hold':
+                if self.product_pos >= hold_end:
+                    self.product_direction = -1
+                elif self.product_pos <= hold_start:
+                    self.product_direction = 1
+                self.product_pos += self.product_direction
+            else:
+                self.product_pos += 1
+                if self.product_phase == 'lift' and self.product_pos >= hold_start:
+                    self.product_phase = 'hold'
+                if self.product_pos >= len(self.product_frames[0]):
+                    self.product_phase = None
+        return selected
+
+    def _frame_data(self, idx, track):
+        base = (self.frame_list_cycle, self.face_list_cycle, self.coord_list_cycle)
+        length = len(self.frame_list_cycle)
+        return base[track][idx] if idx < length else self.product_frames[track][idx - length]
+
+    def get_source_frame(self, idx):
+        return self._frame_data(idx, 0)
+
+    def inference_batch(self, index, audiofeat_batch):
+        selected = [mirror_index(len(self.face_list_cycle), index + i) for i in range(self.batch_size)]
+        return self.infer_selected_frames(index, audiofeat_batch, selected)
+
+    def infer_selected_frames(self, index, audiofeat_batch, frame_indices):
+        img_batch = [self._frame_data(idx, 1) for idx in frame_indices]
+        face = img_batch[0]
         img_batch, audiofeat_batch = np.asarray(img_batch), np.asarray(audiofeat_batch)
 
         img_masked = img_batch.copy()
@@ -168,8 +223,8 @@ class LipReal(BaseAvatar):
         return pred
 
     def paste_back_frame(self,pred_frame,idx:int):
-        bbox = self.coord_list_cycle[idx]
-        combine_frame = self.frame_list_cycle[idx].copy()
+        bbox = self._frame_data(idx, 2)
+        combine_frame = self.get_source_frame(idx).copy()
         y1, y2, x1, x2 = bbox
         res_frame = cv2.resize(pred_frame.astype(np.uint8),(x2-x1,y2-y1))
         roi = combine_frame[y1:y2, x1:x2]

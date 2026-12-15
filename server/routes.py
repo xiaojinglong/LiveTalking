@@ -81,6 +81,8 @@ async def human(request):
             datainfo['tts'] = params.get('tts')
 
         if params['type'] == 'echo':
+            if params.get('product_action') in ('lift', 'lower'):
+                datainfo['product_action'] = params['product_action']
             avatar_session.put_msg_txt(params['text'], datainfo)
         elif params['type'] == 'chat':
             llm_response = request.app.get("llm_response")

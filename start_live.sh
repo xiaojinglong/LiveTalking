@@ -2,8 +2,18 @@
 PY=/usr/local/miniconda3/envs/py312/bin/python
 export SHERPA_TTS_SID=50  # sid 50 女声
 export AVATAR_NAME=小雅  # 页面显示的主播名
-export IDLE_FRAME_IDX=178  # 无弹幕时固定的待机帧(嘴不动)，-1=循环
+export IDLE_FRAME_IDX=${IDLE_FRAME_IDX:-178}  # -1=循环
+export LIVE_APP_BIND=127.0.0.1
+export LIVE_PROXY_BIND=127.0.0.1
+AVATAR_ID=${AVATAR_ID:-wav2lip_avatar_lady}
 export IDLE_MODE=lip  # 静音待机：lip=保留微动+嘴闭合；static=定格一帧
+# 只加载与 1 号商品核对过的专属动作包，不再默认使用原视频道具。
+export PRODUCT_ACTION_AVATAR=''
+if [[ ${PRODUCT1_VERIFIED_ACTION_AVATAR:-} =~ ^[a-zA-Z0-9_-]+$ ]] &&
+   [ "$PRODUCT1_VERIFIED_ACTION_AVATAR" != 'wav2lip_product1_action' ] &&
+   [ -f "/opt/data/LiveTalking/data/avatars/$PRODUCT1_VERIFIED_ACTION_AVATAR/coords.pkl" ]; then
+  export PRODUCT_ACTION_AVATAR="$PRODUCT1_VERIFIED_ACTION_AVATAR"
+fi
 
 # 语言切换：zh=中文(sherpa 本地女声 sid50) / en=英文(EdgeTTS 微软女声 Aria)
 # 英文演示用 EdgeTTS：本地 aishell3 模型读英文会 OOV 全部丢弃，只能合成静音。
@@ -17,19 +27,22 @@ else
 fi
 
 # 1. 流媒体服务器
-cd /opt/data/stream && nohup ./mediamtx mediamtx.yml > mediamtx.log 2>&1 &
+cd /opt/data/stream && MTX_RTSPADDRESS=127.0.0.1:8556 MTX_RTSPTRANSPORTS=tcp \
+  MTX_WEBRTCADDRESS=127.0.0.1:8890 MTX_WEBRTCLOCALUDPADDRESS=127.0.0.1:8189 \
+  MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 MTX_RTMP=no MTX_HLS=no MTX_SRT=no \
+  nohup ./mediamtx mediamtx.yml > mediamtx.log 2>&1 < /dev/null &
 sleep 2
 
 # 2. LiveTalking（必须 max_session=1）
 cd /opt/data/LiveTalking
 nohup "$PY" app.py --transport rtcpush --push_url http://127.0.0.1:8890/live/stream/whip \
-  --model wav2lip --avatar_id wav2lip_avatar_lady --batch_size 2 --tts $TTS_ENGINE --REF_FILE $TTS_VOICE \
+  --model wav2lip --avatar_id "$AVATAR_ID" --batch_size 2 --tts "$TTS_ENGINE" --REF_FILE "$TTS_VOICE" \
   --max_session 1 --listenport 8010 > app.log 2>&1 &
 
 # 3. 等流真正就绪再启动转码，避免 RTSP 404 导致 ffmpeg 退出
 for i in $(seq 1 40); do
   if /usr/bin/ffprobe -v error -rtsp_transport tcp -timeout 1000000 \
-      -i rtsp://127.0.0.1:8556/live/stream -t 0.1 -f null - >/dev/null 2>&1; then
+      -show_entries stream=codec_name rtsp://127.0.0.1:8556/live/stream >/dev/null 2>&1; then
     echo "LiveTalking 流已就绪"
     break
   fi
@@ -50,6 +63,11 @@ done
 #   -f flv rtmp://127.0.0.1:1936/live/h264 > ffmpeg.log 2>&1 &
 
 # 5. 8186 网页代理（播放 + 弹幕）
-nohup "$PY" proxy.py > proxy.log 2>&1 &
+nohup "$PY" proxy.py > proxy.log 2>&1 < /dev/null &
+
+# Explicit opt-in: set LIVE_WATCH_BIND to the Pod's non-loopback IP.
+if [[ -n ${LIVE_WATCH_BIND:-} ]]; then
+  nohup "$PY" -m server.watch_gateway > watch_gateway.log 2>&1 < /dev/null &
+fi
 
 echo "已启动：mediamtx + app.py(max_session=1) + proxy.py（含 FLV 转码）"

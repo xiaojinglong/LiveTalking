@@ -960,11 +960,13 @@ setInterval(() => {
 
 /* ══════════ 发送 ══════════ */
 
-async function postHuman(text) {
+async function postHuman(text, productAction) {
   const r = await fetch('/human', {
     method:'POST',
     headers:{ 'Content-Type':'application/json' },
-    body: JSON.stringify({ sessionid:'0', text, type:'echo', interrupt:$('interrupt').checked })
+    body: JSON.stringify({ sessionid:'0', text, type:'echo',
+      interrupt: productAction ? false : $('interrupt').checked,
+      product_action: productAction })
   });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.json().catch(()=>({}));
@@ -1110,7 +1112,8 @@ async function speak(text, isQA){
   qaMode = !!isQA;
   setStatus(isQA ? '准备回答' : '准备中', '语音合成中…', true);
   addLog(text + (isQA ? '  [问答]' : ''), false);
-  /* 产品卡不依赖 SSE：发送这一句时就按文本触发拿起/放下，保证一定能出现 */
+  const productAction = !isQA && new URLSearchParams(location.search).get('demo') === '1'
+    ? actionForProductCue(text) : undefined;
   if (!isQA) handleProductCue(text);
   /* 估算这句音频时长(英文约14字符/秒)+TTS合成缓冲，作为 SSE 失效时的兜底推进 */
   const estMs = Math.max(5000, text.length / 14 * 1000 + 3500);
@@ -1122,7 +1125,7 @@ async function speak(text, isQA){
       setStatus(myQA ? '正在回答' : '正在讲', myText, true);
   }, 3000);
   try {
-    await postHuman(text);
+    await postHuman(text, isQA ? undefined : productAction);
   } catch (err) {
     addLog(text, true, err.message);
     onSentenceDone(mySeq);
@@ -1198,6 +1201,12 @@ function hideProduct(){
   card.classList.add('gone');
   pcHideTimer = setTimeout(() => card.classList.remove('show','gone'), 420);
 }
+/* 只有第 1 款准备了实拍动作；问答不发送动作指令。 */
+function actionForProductCue(text){
+  if (/^Number\s+1,.*?is live on link\s+1\b/i.test(text)) return 'lift';
+  if (/^Missed it\?.*\bnumber\s+2\b/i.test(text) || /^Number\s+2,.*?is live on link/i.test(text)) return 'lower';
+}
+
 /* 根据正在播的话术文本，决定拿起/展示/放下产品卡 */
 function handleProductCue(text){
   if (!text) return;
@@ -1353,7 +1362,13 @@ function saveScript(){
   const q = new URLSearchParams(location.search);
   if (q.get('demo') === '1'){
     /* 英文演示：按每句字符数重算间隔，确保每句说完再进下一句；跳过 PAUSE 提示行 */
-    const _rows = DEMO_EN_SCRIPT.split('\n').filter(s => s.trim() && !/^\s*\(PAUSE/i.test(s));
+    let _rows = DEMO_EN_SCRIPT.split('\n').filter(s => s.trim() && !/^\s*\(PAUSE/i.test(s));
+    const actionPreview = q.get('product') === '1';
+    if (actionPreview){
+      const first = _rows.findIndex(s => actionForProductCue(s) === 'lift');
+      const last = _rows.findIndex(s => actionForProductCue(s) === 'lower');
+      if (first >= 0 && last > first) _rows = _rows.slice(first, last + 1);
+    }
     $('script').value = _rows.map(s => {
       const m = s.match(/^(.*?)\s*\|\|\s*[\d.]+\s*$/);
       const txt = (m ? m[1] : s).trim();
@@ -1373,7 +1388,7 @@ function saveScript(){
       gate.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(8,9,14,.88);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:24px';
       gate.innerHTML = '<div style="max-width:440px;width:100%;background:linear-gradient(160deg,#1b1e2b,#12141d);border:1px solid #2c3040;border-radius:20px;padding:34px 30px;text-align:center;box-shadow:0 24px 70px rgba(0,0,0,.6)">'
         + '<div style="font-size:12px;letter-spacing:2px;color:#8b83ff;font-weight:700;margin-bottom:10px">SHOPEE LIVE DEMO</div>'
-        + '<div style="font-size:23px;color:#fff;font-weight:800;line-height:1.35;margin-bottom:12px">英文直播演示<br>30 分钟 · 20 款产品</div>'
+        + '<div style="font-size:23px;color:#fff;font-weight:800;line-height:1.35;margin-bottom:12px">' + (actionPreview ? '充电宝实拍动作测试<br>拿起 · 展示 · 放下' : '英文直播演示<br>20 款产品') + '</div>'
         + '<div style="font-size:13px;color:#9aa0b4;line-height:1.9;margin-bottom:26px">含开场白、逐款讲解、5 次问答插入与返场收尾<br>点击下方按钮开启声音并自动开播</div>'
         + '<button id="demoStart" style="width:100%;border:0;border-radius:12px;padding:15px 0;font-size:16px;font-weight:800;color:#fff;cursor:pointer;background:linear-gradient(135deg,#6a5cff,#8b5cf6);box-shadow:0 8px 24px rgba(108,92,255,.4)">开启声音并演示</button>'
         + '<div style="font-size:12px;color:#6b7086;margin-top:14px">建议先调好系统音量 · 演示中可暂停/继续</div>'
@@ -1662,4 +1677,4 @@ app.router.add_get("/flv/{path:.*}", flv)
 app.router.add_post("/human", human)
 app.router.add_get("/speak-events", speak_events)
 app.on_startup.append(on_startup)
-web.run_app(app, port=8186)
+web.run_app(app, host=os.getenv('LIVE_PROXY_BIND', '127.0.0.1'), port=8186)

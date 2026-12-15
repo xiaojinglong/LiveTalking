@@ -324,6 +324,15 @@ class BaseAvatar:
             return len(self.frame_list_cycle)
         return 1
         
+    def frame_indices(self, index, length, audio_frames):
+        return [mirror_index(length, index + i) for i in range(self.batch_size)]
+
+    def infer_selected_frames(self, index, audiofeat_batch, frame_indices):
+        return self.inference_batch(index, audiofeat_batch)
+
+    def get_source_frame(self, idx):
+        return self.frame_list_cycle[idx]
+
     def inference(self, quit_event):
         length = self.get_avatar_length()
         index = 0
@@ -364,21 +373,22 @@ class BaseAvatar:
              # 检测状态变化
             current_speaking = not is_all_silence
 
+            if current_speaking and not last_speaking and self.custom_index.get(1) is not None:
+                index = 0
+            selected = self.frame_indices(index, length, audio_frames)
             if is_all_silence and getattr(self, 'idle_mode', 'static') != 'lip': #静音且非lip：只取fullimg，不推理
                 for i in range(self.batch_size):
                     # 待机：若配置了固定帧则定格（嘴不动），否则沿用原循环
-                    if 0 <= getattr(self, 'idle_frame_idx', -1) < length:
+                    if selected[i] < length and 0 <= getattr(self, 'idle_frame_idx', -1) < length:
                         idx = self.idle_frame_idx
                     else:
-                        idx = mirror_index(length, index)
+                        idx = selected[i]
                     self.res_frame_queue.put((None, audio_frames[i*2:i*2+2], idx))
                     index = index + 1
             else:
-                if current_speaking and not last_speaking and self.custom_index.get(1) is not None: #从静音到说话切换,并且有自定义静态视频
-                    index = 0
                 t = time.perf_counter()
 
-                pred = self.inference_batch(index, audiofeat_batch)
+                pred = self.infer_selected_frames(index, audiofeat_batch, selected)
 
                 counttime += (time.perf_counter() - t)
                 count += self.batch_size
@@ -387,7 +397,7 @@ class BaseAvatar:
                     count = 0
                     counttime = 0
                 for i, res_frame in enumerate(pred):
-                    self.res_frame_queue.put((res_frame, audio_frames[i*2:i*2+2], mirror_index(length, index)))
+                    self.res_frame_queue.put((res_frame, audio_frames[i*2:i*2+2], selected[i]))
                     index = index + 1
                     
             if current_speaking != last_speaking:
@@ -429,7 +439,7 @@ class BaseAvatar:
                     target_frame = self.custom_img_cycle[audiotype][mirindex]
                     self.custom_index[audiotype] += 1
                 else:
-                    target_frame = self.frame_list_cycle[idx]
+                    target_frame = self.get_source_frame(idx)
                 
                 if enable_transition:
                     # 说话→静音过渡
