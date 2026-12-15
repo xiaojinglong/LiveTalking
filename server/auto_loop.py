@@ -158,7 +158,9 @@ class Orchestrator:
             with open(args.qa_file, encoding="utf-8") as fh:
                 self.qa = [x.strip() for x in fh if x.strip()]
         self.bus = EventBus(args.base, args.session)
-        self.session = aiohttp.ClientSession()
+        # ClientSession 必须在运行中的事件循环里创建（Python 3.10+ 要求），
+        # 因此延迟到 run() 中初始化。
+        self.session: Optional[aiohttp.ClientSession] = None
         self.stopping = False
 
     async def post(self, payload: dict) -> bool:
@@ -212,6 +214,7 @@ class Orchestrator:
         return True
 
     async def run(self) -> int:
+        self.session = aiohttp.ClientSession()
         await self.bus.start()
         if not await self.bus.wait_ready():
             logger.error("连不上 SSE 事件流，退出")
