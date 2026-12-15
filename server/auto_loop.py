@@ -232,21 +232,29 @@ class Orchestrator:
         return ok
 
     async def speak(self, text: str, request_id: str) -> bool:
-        ok = await self.post({
-            "sessionid": self.args.session,
-            "text": text,
-            "type": "echo",
-            "interrupt": False,
-            "request_id": request_id,
-        })
-        if not ok:
-            return False
-        # 兜底超时与文本长度相关，但只作用于这一句自己的 request_id。
-        timeout = max(self.args.min_timeout, len(text) / 8 * 1000 + self.args.extra_timeout)
-        ev = await self.bus.wait_for(request_id, {"end"}, timeout)
-        if not ev:
-            logger.error("句子未收到 end（%ss 超时）: %s", timeout / 1000, text[:60])
-            return False
+        # 兜底超时只作用于这一句自己的 request_id；单位统一为秒。
+        timeout = max(self.args.min_timeout, len(text) / 8.0 + self.args.extra_timeout)
+        attempts = max(1, self.args.speak_attempts)
+        for attempt in range(1, attempts + 1):
+            rid = request_id if attempt == 1 else str(uuid.uuid4())
+            ok = await self.post({
+                "sessionid": self.args.session,
+                "text": text,
+                "type": "echo",
+                "interrupt": False,
+                "request_id": rid,
+            })
+            if not ok:
+                return False
+            ev = await self.bus.wait_for(rid, {"end"}, timeout)
+            if ev:
+                return True
+            if self.stopping:
+                return False
+            logger.warning("句子未收到 end（第 %d/%d 次，%.0fs 超时）: %s",
+                           attempt, attempts, timeout, text[:60])
+        # 多次仍未收到 end（如云端 TTS 异常）：跳过本句，保持直播不断流。
+        logger.error("句子多次未收到 end，跳过: %s", text[:60])
         return True
 
     async def run(self) -> int:
@@ -329,8 +337,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--qa-file", default="", help="可选：问答文件，每行一个问答")
     p.add_argument("--qa-every", type=int, default=10, help="每 N 句插一个问答")
     p.add_argument("--action-timeout", type=float, default=30.0)
-    p.add_argument("--min-timeout", type=float, default=30.0)
-    p.add_argument("--extra-timeout", type=float, default=20.0)
+    p.add_argument("--min-timeout", type=float, default=18.0, help="单句最短等待秒数")
+    p.add_argument("--extra-timeout", type=float, default=10.0, help="按句长追加的等待秒数")
+    p.add_argument("--speak-attempts", type=int, default=2, help="单句缺失 end 时的尝试次数")
     return p
 
 

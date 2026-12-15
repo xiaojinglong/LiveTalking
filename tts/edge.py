@@ -18,6 +18,7 @@ class EdgeTTS(BaseTTS):
     # 仅缓存音频数据本身，start/end 事件仍按每次播放重新构造。
     _audio_cache = OrderedDict()
     _audio_cache_max = 256
+    edge_max_attempts = max(1, int(os.environ.get('EDGE_TTS_ATTEMPTS', '3')))
 
     def txt_to_audio(self,msg:tuple[str, dict]):
         text,textevent = msg
@@ -31,10 +32,25 @@ class EdgeTTS(BaseTTS):
             self._audio_cache.move_to_end(key)
             logger.info(f'-------edge tts cache hit:{text[:24]}')
         else:
+            # 云端偶发 503 限流：重试几次，只有完整拿到音频才入缓存/播放，
+            # 避免半个音频或没有 end 事件把下游编排器卡住。
             t = time.time()
-            asyncio.new_event_loop().run_until_complete(self.__main(voicename,text,rate))
+            complete = False
+            for attempt in range(1, self.edge_max_attempts + 1):
+                self.input_stream.seek(0)
+                self.input_stream.truncate()
+                complete = asyncio.new_event_loop().run_until_complete(
+                    self.__main(voicename, text, rate))
+                if self.state != State.RUNNING:
+                    return
+                if complete and self.input_stream.getbuffer().nbytes:
+                    break
+                logger.warning('edge tts failed (attempt %d/%d): %s',
+                               attempt, self.edge_max_attempts, text[:40])
+                if attempt < self.edge_max_attempts:
+                    time.sleep(0.8 * attempt)
             logger.info(f'-------edge tts time:{time.time()-t:.4f}s')
-            if not self.input_stream.getbuffer().nbytes:
+            if not complete or not self.input_stream.getbuffer().nbytes:
                 return  # Missing audio cannot produce a successful end event.
             self.input_stream.seek(0)
             stream = np.ascontiguousarray(self.__create_bytes_stream(self.input_stream))
@@ -72,20 +88,19 @@ class EdgeTTS(BaseTTS):
 
         return stream
     
-    async def __main(self,voicename: str, text: str, rate: str = '+0%'):
+    async def __main(self,voicename: str, text: str, rate: str = '+0%') -> bool:
         try:
             communicate = edge_tts.Communicate(text, voicename, rate=rate)
 
             #with open(OUTPUT_FILE, "wb") as file:
-            first = True
             async for chunk in communicate.stream():
-                if first:
-                    first = False
                 if chunk["type"] == "audio" and self.state==State.RUNNING:
                     #self.push_audio(chunk["data"])
                     self.input_stream.write(chunk["data"])
                     #file.write(chunk["data"])
                 elif chunk["type"] == "WordBoundary":
                     pass
+            return True
         except Exception as e:
             logger.exception('edgetts')
+            return False
