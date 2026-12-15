@@ -163,6 +163,13 @@ class LipReal(BaseAvatar):
         self.product_phase = None
         self.product_direction = 1
         self.product_request = None
+        # 静音期间动作帧靠音频队列节奏推进，默认偏慢。拿起/放下阶段用可调步长
+        # 加速播放这段过渡帧，端点钳制保证仍落在拿稳/放下的真实帧上；持握往返
+        # 仍保持步进 1 以保留自然微动。
+        try:
+            self.action_step = max(1, int(os.environ.get('PRODUCT_ACTION_STEP', '4')))
+        except (TypeError, ValueError):
+            self.action_step = 4
         self.asr = MelASR(opt,self)
         self.asr.warm_up()
 
@@ -213,8 +220,11 @@ class LipReal(BaseAvatar):
                 elif pos <= hold_start:
                     self.product_direction = 1
                 self.product_pos += self.product_direction
-            elif self.product_phase is not None:
-                self.product_pos += 1
+            elif self.product_phase == 'lift':
+                # 钳制到拿稳帧，避免加速步长越过 hold_start 导致端点触发不到
+                self.product_pos = min(pos + self.action_step, hold_start)
+            elif self.product_phase == 'lower':
+                self.product_pos = min(pos + self.action_step, end)
         return selected
 
     def _frame_data(self, idx, track):

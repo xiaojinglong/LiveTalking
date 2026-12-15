@@ -1,5 +1,6 @@
 import time
 import asyncio
+from collections import OrderedDict
 import numpy as np
 import resampy
 import soundfile as sf
@@ -12,18 +13,32 @@ from registry import register
 
 @register("tts", "edgetts")
 class EdgeTTS(BaseTTS):
+    # 固定话术(演示脚本/常用问答)重复播放时复用已合成的 16k PCM，省去云端往返。
+    # 仅缓存音频数据本身，start/end 事件仍按每次播放重新构造。
+    _audio_cache = OrderedDict()
+    _audio_cache_max = 256
+
     def txt_to_audio(self,msg:tuple[str, dict]):
         text,textevent = msg
         voice = self.opt.REF_FILE or "zh-CN-YunxiaNeural" 
         voicename = textevent.get('tts', {}).get('ref_file',voice) #self.opt.REF_FILE #"zh-CN-YunxiaNeural"
-        t = time.time()
-        asyncio.new_event_loop().run_until_complete(self.__main(voicename,text))
-        logger.info(f'-------edge tts time:{time.time()-t:.4f}s')
-        try:
+        key = (voicename, text)
+        stream = self._audio_cache.get(key)
+        if stream is not None:
+            self._audio_cache.move_to_end(key)
+            logger.info(f'-------edge tts cache hit:{text[:24]}')
+        else:
+            t = time.time()
+            asyncio.new_event_loop().run_until_complete(self.__main(voicename,text))
+            logger.info(f'-------edge tts time:{time.time()-t:.4f}s')
             if not self.input_stream.getbuffer().nbytes:
                 return  # Missing audio cannot produce a successful end event.
             self.input_stream.seek(0)
-            stream = self.__create_bytes_stream(self.input_stream)
+            stream = np.ascontiguousarray(self.__create_bytes_stream(self.input_stream))
+            self._audio_cache[key] = stream
+            if len(self._audio_cache) > self._audio_cache_max:
+                self._audio_cache.popitem(last=False)
+        try:
             for idx in range(0, len(stream), self.chunk):
                 if self.state != State.RUNNING:
                     return

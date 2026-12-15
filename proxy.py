@@ -594,7 +594,7 @@ kbd{
       <div class="params">
         <div class="field">
           <span>基础间隔</span>
-          <input id="gap" type="number" value="2.5" min="0.3" step="0.1">
+          <input id="gap" type="number" value="1.0" min="0.3" step="0.1">
           <span class="unit">秒</span>
         </div>
         <div class="field">
@@ -1077,7 +1077,7 @@ function updateLineCount(){
   const list = parseScript();
   $('lineCount').textContent = list.length + ' 条';
   $('metaLines').textContent = list.length;
-  const base = parseFloat($('gap').value) || 2.5;
+  const base = parseFloat($('gap').value) || 1.0;
   const dur = list.reduce((a, it) => a + (it.gap != null ? it.gap : base), 0) + list.length * 2.6;
   $('metaDur').textContent = Math.round(dur);
   saveScript();
@@ -1167,7 +1167,7 @@ function onSentenceDone(seq){
   awaiting = null;
   clearTimeout(doneTimer);
   if (running && !delivered.isQA) {
-    scriptGap = items[cursor]?.gap ?? (parseFloat($('gap').value) || 2.5);
+    scriptGap = items[cursor]?.gap ?? (parseFloat($('gap').value) || 1.0);
     cursor++;
     updateProgress();
   }
@@ -1425,12 +1425,12 @@ function saveScript(){
     $('script').value = _rows.map(s => {
       const m = s.match(/^(.*?)\s*\|\|\s*[\d.]+\s*$/);
       const txt = (m ? m[1] : s).trim();
-      /* 事件驱动下，系统已等语音真正播完才推进；这里的间隔只是"播完后的自然停顿"，
-         不再累加语音时长，否则会变成又一段长静音。3s 像真人讲完换口气/看眼弹幕。 */
-      const sec = 3;
+      /* 事件驱动下，系统已等语音真正播完才推进；这里的间隔只是"播完后的自然停顿"。
+         保持短停顿，避免句间出现长时间静音造成卡顿观感。 */
+      const sec = 0.8;
       return txt + ' || ' + sec.toFixed(1);
     }).join('\n');
-    $('gap').value = '3';
+    $('gap').value = '0.8';
     $('jitter').value = '0';
     $('interrupt').checked = false;  /* 关键：不打断，让每句完整播完 */
     updateLineCount();
