@@ -123,18 +123,27 @@ class EventBus:
             return False
 
     async def wait_for(self, request_id: str, status: set[str], seconds: float) -> Optional[dict]:
-        """等待指定 request_id 的某个状态；超时返回 None。"""
+        """等待指定 request_id 的某个状态；忽略同一句的其它状态(如 start)；超时返回 None。"""
         fut = asyncio.get_running_loop().create_future()
         self._waiters[request_id] = fut
+        deadline = asyncio.get_running_loop().time() + seconds
         try:
-            ev = await asyncio.wait_for(fut, seconds)
-            if ev.get("status") in status:
-                return ev
-            return None
-        except asyncio.TimeoutError:
-            return None
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    return None
+                try:
+                    ev = await asyncio.wait_for(asyncio.shield(fut), remaining)
+                except asyncio.TimeoutError:
+                    return None
+                if ev.get("status") in status:
+                    return ev
+                # 收到了 start 等非目标状态：重新挂一个 future 继续等。
+                fut = asyncio.get_running_loop().create_future()
+                self._waiters[request_id] = fut
         finally:
-            self._waiters.pop(request_id, None)
+            if self._waiters.get(request_id) is fut:
+                self._waiters.pop(request_id, None)
 
     async def stop(self) -> None:
         self._stopping = True
@@ -293,7 +302,6 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     args = build_parser().parse_args(argv)
     orch = Orchestrator(args)
-    loop = asyncio.get_event_loop()
 
     def on_signal(signum, _frame):
         logger.info("收到信号 %s，停止编排", signum)
@@ -303,8 +311,8 @@ def main(argv=None) -> int:
         signal.signal(sig, on_signal)
 
     try:
-        return loop.run_until_complete(orch.run())
-    except KeyboardInterrupt:
+        return asyncio.run(orch.run())
+    except (KeyboardInterrupt, asyncio.CancelledError):
         return 0
 
 
