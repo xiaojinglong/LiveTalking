@@ -26,6 +26,10 @@ Retail is 198, but today it's just 99 — that's half price. || 3.5
 Order now and we'll throw in a carrying pouch. || 3.5
 If you want it, type 'sold' in the chat — let me see who's serious. || 3.5
 Missed it? Don't worry — number 3 is even better. || 3
+Number 1, Power Bank, is live on link 1 again — the pink one you keep asking about. || 3.5
+Twenty thousand milliamp hours — two full charges, and it is airline approved. || 3.5
+Retail is 158, but today it is just 79 — half price. Type sold in the chat. || 3.5
+Missed it? Don't worry — more deals are coming. || 3
 Number 3, 3-in-1 Cable, is live on link 3. We only have fifty units. || 3.5
 Still carrying three different cables? || 3
 One cable charges all three — USB-C, Lightning, and Micro USB. || 3.5
@@ -44,7 +48,10 @@ Retail is 98, but today it's just 49 — that's half price. || 3.5
 Order now and we'll throw in a USB charging cord. || 3.5
 If you want it, type 'sold' in the chat — let me see who's serious. || 3.5
 Missed it? Don't worry — number 5 is even better. || 3
-(PAUSE — insert Q&A from director card, then resume) || 3
+Number 1, Power Bank, is live on link 1 once more — fifty units left at half price. || 3.5
+Twenty-two point five watt fast charge gets you to fifty percent in thirty minutes. || 3.5
+Order now and we will throw in a free fast charging cable. || 3.5
+Missed it? Don't worry — let us keep going. || 3
 Number 5, Smart Watch, is live on link 5. We only have fifty units. || 3.5
 Want to track your health all day? || 3
 Continuous heart rate and blood oxygen monitoring, right on your wrist. || 3.5
@@ -63,6 +70,10 @@ Retail is 178, but today it's just 89 — that's half price. || 3.5
 Order now and we'll throw in a cleaning brush. || 3.5
 If you want it, type 'sold' in the chat — let me see who's serious. || 3.5
 Missed it? Don't worry — number 7 is even better. || 3
+Number 1, Power Bank, is live on link 1 — quick reminder before it sells out. || 3.5
+Slim, pocket-sized, and airline approved — take it anywhere you go. || 3.5
+Retail is 158, today just 79. Type sold if you want it. || 3.5
+Missed it? Don't worry — our next deal is even better. || 3
 Number 7, Storage Box, is live on link 7. We only have fifty units. || 3.5
 Is your desk buried under clutter? || 3
 Five compartments — pens, cables, phones, all in one place. || 3.5
@@ -81,7 +92,10 @@ Retail is 278, but today it's just 139 — that's half price. || 3.5
 Order now and we'll throw in a bottle of essential oil. || 3.5
 If you want it, type 'sold' in the chat — let me see who's serious. || 3.5
 Missed it? Don't worry — number 9 is even better. || 3
-(PAUSE — insert Q&A from director card, then resume) || 3
+Number 1, Power Bank, is live on link 1 again — the pink one you keep asking about. || 3.5
+Twenty thousand milliamp hours — two full charges, and it is airline approved. || 3.5
+Retail is 158, but today it is just 79 — half price. Type sold in the chat. || 3.5
+Missed it? Don't worry — more deals are coming. || 3
 Number 9, Portable Blender, is live on link 9. We only have fifty units. || 3.5
 Want fresh juice at the gym? || 3
 Six stainless steel blades crush ice and frozen fruit in seconds. || 3.5
@@ -100,6 +114,10 @@ Retail is 138, but today it's just 69 — that's half price. || 3.5
 Order now and we'll throw in a short charging cable. || 3.5
 If you want it, type 'sold' in the chat — let me see who's serious. || 3.5
 Missed it? Don't worry — number 11 is even better. || 3
+Number 1, Power Bank, is live on link 1 once more — fifty units left at half price. || 3.5
+Twenty-two point five watt fast charge gets you to fifty percent in thirty minutes. || 3.5
+Order now and we will throw in a free fast charging cable. || 3.5
+Missed it? Don't worry — let us keep going. || 3
 Number 11, Eye-protection Lamp, is live on link 11. We only have fifty units. || 3.5
 Reading at night hurting your eyes? || 3
 Flicker-free LED light — no strain even after hours of reading. || 3.5
@@ -118,7 +136,10 @@ Retail is 158, but today it's just 79 — that's half price. || 3.5
 Order now and we'll throw in a travel pouch. || 3.5
 If you want it, type 'sold' in the chat — let me see who's serious. || 3.5
 Missed it? Don't worry — number 13 is even better. || 3
-(PAUSE — insert Q&A from director card, then resume) || 3
+Number 1, Power Bank, is live on link 1 — quick reminder before it sells out. || 3.5
+Slim, pocket-sized, and airline approved — take it anywhere you go. || 3.5
+Retail is 158, today just 79. Type sold if you want it. || 3.5
+Missed it? Don't worry — our next deal is even better. || 3
 Number 13, Face Mask Set, is live on link 13. We only have fifty units. || 3.5
 Want glowing skin on a budget? || 3
 Ten masks in five different formulas — hydration, brightening, calming, and more. || 3.5
@@ -137,6 +158,10 @@ Retail is 118, but today it's just 59 — that's half price. || 3.5
 Order now and we'll throw in a lip balm. || 3.5
 If you want it, type 'sold' in the chat — let me see who's serious. || 3.5
 Missed it? Don't worry — number 15 is even better. || 3
+Number 1, Power Bank, is live on link 1 again — the pink one you keep asking about. || 3.5
+Twenty thousand milliamp hours — two full charges, and it is airline approved. || 3.5
+Retail is 158, but today it is just 79 — half price. Type sold in the chat. || 3.5
+Missed it? Don't worry — more deals are coming. || 3
 Number 15, Tote Bag, is live on link 15. We only have fifty units. || 3.5
 Need a bag that fits everything? || 3
 Fits a fifteen-inch laptop, plus your books, bottle, and lunch. || 3.5
@@ -155,7 +180,10 @@ Retail is 78, but today it's just 39 — that's half price. || 3.5
 Order now and we'll throw in a measuring spoon set. || 3.5
 If you want it, type 'sold' in the chat — let me see who's serious. || 3.5
 Missed it? Don't worry — number 17 is even better. || 3
-(PAUSE — insert Q&A from director card, then resume) || 3
+Number 1, Power Bank, is live on link 1 once more — fifty units left at half price. || 3.5
+Twenty-two point five watt fast charge gets you to fifty percent in thirty minutes. || 3.5
+Order now and we will throw in a free fast charging cable. || 3.5
+Missed it? Don't worry — let us keep going. || 3
 Number 17, Phone Stand, is live on link 17. We only have fifty units. || 3.5
 Tired of holding your phone while watching? || 3
 Fully adjustable — portrait or landscape, any angle you want. || 3.5
@@ -174,6 +202,10 @@ Retail is 338, but today it's just 169 — that's half price. || 3.5
 Order now and we'll throw in a carrying strap. || 3.5
 If you want it, type 'sold' in the chat — let me see who's serious. || 3.5
 Missed it? Don't worry — number 19 is even better. || 3
+Number 1, Power Bank, is live on link 1 — quick reminder before it sells out. || 3.5
+Slim, pocket-sized, and airline approved — take it anywhere you go. || 3.5
+Retail is 158, today just 79. Type sold if you want it. || 3.5
+Missed it? Don't worry — our next deal is even better. || 3
 Number 19, Travel Pouch Set, is live on link 19. We only have fifty units. || 3.5
 Can't find anything in your suitcase? || 3
 Seven pieces in different sizes — organize everything from socks to cables. || 3.5
@@ -183,7 +215,6 @@ Retail is 98, but today it's just 49 — that's half price. || 3.5
 Order now and we'll throw in a luggage tag. || 3.5
 If you want it, type 'sold' in the chat — let me see who's serious. || 3.5
 Missed it? Don't worry — number 20 is even better. || 3
-(PAUSE — insert Q&A from director card, then resume) || 3
 Number 20, Flagship Phone, is live on link 20. We only have fifty units. || 3.5
 Ready for the main event? || 3
 Flagship processor, six-point seven inch AMOLED display, and a five thousand milliamp battery. || 3.5
