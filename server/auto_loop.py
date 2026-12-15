@@ -1,21 +1,22 @@
 """服务端无人值守循环编排器。
 
 复刻浏览器测试台的逐句事件驱动逻辑，但不依赖任何浏览器页面：
-  1. 读取话术脚本（每行 ``话术 || 句后停顿秒``）。
+  1. 读取话术脚本（每行 ``话术 || 句后停顿秒``；指令行 ``@lift`` / ``@lower`` 只做动作不说话）。
   2. 订阅 127.0.0.1:8010 的 SSE 事件流，按 request_id 精确匹配。
   3. 逐句 POST /human；收到该句的 status=end 才推进下一句（不抢话）。
-  4. 01 号充电宝上车句发 lift、过款句发 lower，等 action_done 再说话。
+  4. 指令行触发 01 号充电宝拿起/放下动作，等 action_done 后再继续。
   5. 一轮播完从头循环，直到收到 SIGTERM/SIGINT。
 
 设计要点：
   - 每句都带唯一 request_id，只认这一句自己的 end 事件，避免过期事件误推进。
   - 兜底超时只作用于"当前 awaiting 的这句"（带序号），超时即停止，不静默跳过。
   - 动作失败/超时同样停止，保证画面动作与话术严格对应。
+  - 动作和话术的配合由脚本里的 @lift/@lower 指令行显式编排，不靠文本正则猜。
   - 问答通过可选 --qa-file 提供：每行一个问答，插在当前句播完之后、下一句之前。
 
 用法：
   python -m server.auto_loop --script demo_script_en.txt
-  python -m server.auto_loop --script demo_script_en.txt --loop --gap 1.0
+  python -m server.auto_loop --script demo_script_en.txt --loop --gap 0.15
 """
 
 from __future__ import annotations
@@ -38,8 +39,7 @@ import aiohttp
 logger = logging.getLogger("auto_loop")
 
 DEFAULT_BASE = "http://127.0.0.1:8010"
-LIFT_RE = re.compile(r"^Number\s+1,.*?is live on link\s+1\b", re.I)
-LOWER_RE = re.compile(r"^(Missed it\?|Next up is number 2\b)", re.I)
+ACTION_DIRECTIVES = {"@lift", "@lower"}
 
 
 @dataclass
@@ -240,15 +240,15 @@ class Orchestrator:
                     if self.stopping:
                         break
                     rid = str(uuid.uuid4())
-                    need_lift = self.args.actions and LIFT_RE.search(line.text)
-                    need_lower = self.args.actions and LOWER_RE.search(line.text)
+                    directive = line.text.strip().lower()
 
-                    if need_lower:
-                        if not await self.send_action("lower", rid + "-lower"):
-                            return 3
-                    elif need_lift:
-                        if not await self.send_action("lift", rid + "-lift"):
-                            return 3
+                    # 动作指令行：只做动作不说话（@lift 拿起 / @lower 放下）。
+                    if directive in ACTION_DIRECTIVES:
+                        if self.args.actions:
+                            action = directive[1:]
+                            if not await self.send_action(action, rid + "-" + action):
+                                return 3
+                        continue
 
                     if not await self.speak(line.text, rid):
                         return 4

@@ -1,3 +1,4 @@
+import os
 import time
 import asyncio
 from collections import OrderedDict
@@ -21,15 +22,17 @@ class EdgeTTS(BaseTTS):
     def txt_to_audio(self,msg:tuple[str, dict]):
         text,textevent = msg
         voice = self.opt.REF_FILE or "zh-CN-YunxiaNeural" 
-        voicename = textevent.get('tts', {}).get('ref_file',voice) #self.opt.REF_FILE #"zh-CN-YunxiaNeural"
-        key = (voicename, text)
+        tts_opts = (textevent or {}).get('tts') or {}
+        voicename = tts_opts.get('ref_file', voice) #self.opt.REF_FILE #"zh-CN-YunxiaNeural"
+        rate = str(tts_opts.get('rate') or os.environ.get('EDGE_TTS_RATE', '+0%'))
+        key = (voicename, rate, text)
         stream = self._audio_cache.get(key)
         if stream is not None:
             self._audio_cache.move_to_end(key)
             logger.info(f'-------edge tts cache hit:{text[:24]}')
         else:
             t = time.time()
-            asyncio.new_event_loop().run_until_complete(self.__main(voicename,text))
+            asyncio.new_event_loop().run_until_complete(self.__main(voicename,text,rate))
             logger.info(f'-------edge tts time:{time.time()-t:.4f}s')
             if not self.input_stream.getbuffer().nbytes:
                 return  # Missing audio cannot produce a successful end event.
@@ -69,9 +72,9 @@ class EdgeTTS(BaseTTS):
 
         return stream
     
-    async def __main(self,voicename: str, text: str):
+    async def __main(self,voicename: str, text: str, rate: str = '+0%'):
         try:
-            communicate = edge_tts.Communicate(text, voicename)
+            communicate = edge_tts.Communicate(text, voicename, rate=rate)
 
             #with open(OUTPUT_FILE, "wb") as file:
             first = True
