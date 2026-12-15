@@ -155,21 +155,36 @@ class LipReal(BaseAvatar):
             if not 0 <= start < hold_start < hold_end < end < sizes[0]:
                 raise ValueError('Product action bounds must increase and fit the action frames')
             self.product_bounds = start, hold_start, hold_end, end
+            # 放下动作的固定起点帧：持握往返结束后，放下从这一帧开始播到 end，
+            # 避免从持握区间任意位置一路走回去导致放下时长时快时慢。
+            try:
+                self.lower_start = int(os.environ.get('PRODUCT1_ACTION_LOWER_START', hold_end))
+            except (TypeError, ValueError):
+                self.lower_start = hold_end
+            if not hold_end <= self.lower_start < end:
+                raise ValueError('PRODUCT1_ACTION_LOWER_START must be within [hold_end, end)')
             if self.product_frames[0][0].shape != self.frame_list_cycle[0].shape:
                 raise ValueError('Product action and main avatar video sizes must match')
             if self.product_frames[1][0].shape != self.face_list_cycle[0].shape:
                 raise ValueError('Product action and main avatar face sizes must match')
+        else:
+            self.lower_start = 0
         self.product_pos = 0
         self.product_phase = None
         self.product_direction = 1
         self.product_request = None
-        # 静音期间动作帧靠音频队列节奏推进，默认偏慢。拿起/放下阶段用可调步长
-        # 加速播放这段过渡帧，端点钳制保证仍落在拿稳/放下的真实帧上；持握往返
-        # 仍保持步进 1 以保留自然微动。
+        # 静音期间动作帧按输出帧率（25fps）实时推进：step=1 即保持素材原始速度，
+        # 避免加速跳帧造成的手部抖动；端点钳制保证仍落在拿稳/放下的真实帧上。
         try:
-            self.action_step = max(1, int(os.environ.get('PRODUCT_ACTION_STEP', '4')))
+            self.action_step = max(1, int(os.environ.get('PRODUCT_ACTION_STEP', '1')))
         except (TypeError, ValueError):
-            self.action_step = 4
+            self.action_step = 1
+        # 切镜时（待机↔动作、持握↔放下、放下↔待机）在输出端做几帧交叉淡化，
+        # 消除两段素材姿态不完全一致带来的瞬时跳变。
+        try:
+            self.xfade_frames = max(0, int(os.environ.get('PRODUCT_XFADE_FRAMES', '5')))
+        except (TypeError, ValueError):
+            self.xfade_frames = 5
         self.asr = MelASR(opt,self)
         self.asr.warm_up()
 
@@ -188,10 +203,13 @@ class LipReal(BaseAvatar):
                 frame.userdata = {}
                 request_id = event['request_id']
                 if action == 'lift' and self.product_phase is None:
+                    # 待机→动作：从拿取起点帧开始，交叉淡化衔接待机姿态
                     self.product_pos = start
                     self.product_direction = 1
                     self.product_phase = 'lift'
                 elif action == 'lower' and self.product_phase == 'hold':
+                    # 持握→放下：直接切到固定的起放帧，交叉淡化掉持握往返的位置差异
+                    self.product_pos = self.lower_start
                     self.product_phase = 'lower'
                 elif (action, self.product_phase) in (('lift', 'hold'), ('lower', None)):
                     frame.userdata = {'status': 'action_done', 'request_id': request_id}
@@ -200,6 +218,10 @@ class LipReal(BaseAvatar):
                     frame.userdata = {'status': 'action_error', 'request_id': request_id}
                     continue
                 self.product_request = request_id
+                if self.xfade_frames:
+                    other = next((fr for fr in pair if fr is not frame and not fr.userdata), None)
+                    if other is not None:
+                        other.userdata = {'xfade': self.xfade_frames}
             if self.product_phase is None:
                 continue
             pos = self.product_pos
@@ -209,7 +231,11 @@ class LipReal(BaseAvatar):
                 # Emit on the audio paired with the actual target video frame.
                 marker = next((frame for frame in reversed(pair) if not frame.userdata), None)
                 if marker is not None:
-                    marker.userdata = {'status': 'action_done', 'request_id': self.product_request}
+                    done = {'status': 'action_done', 'request_id': self.product_request}
+                    if self.product_phase == 'lower' and self.xfade_frames:
+                        # 放下结束回到待机：淡化回待机姿态，避免站姿位置跳变
+                        done['xfade'] = self.xfade_frames
+                    marker.userdata = done
                     self.product_request = None
                     self.product_phase = 'hold' if self.product_phase == 'lift' else None
                 elif self.product_phase != 'hold':

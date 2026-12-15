@@ -7,8 +7,8 @@ Every product is hand-picked and the prices are only good while we're live. || 0
 Questions? Just leave them in the chat and I'll answer them as we go. || 0.1
 Alright, are you ready? Let's start with number one. || 0.1
 Number one — but wait, before we start, I want to show you something. || 0.1
-This is the one you've all been asking about. Hold on — let me pick it up. || 0.1
 @lift
+This is the one you've all been asking about. Hold on — let me pick it up. || 0.1
 Here it is — Number 1, Power Bank, is live on link 1. We only have fifty units. || 0.1
 Ever run out of battery before lunch? || 0.3
 Twenty thousand milliamp hours — that's two full charges for any phone. || 0.1
@@ -17,8 +17,8 @@ It's airline approved, so you can take it anywhere. || 0.1
 Retail is 158, but today it's just 79 — that's half price. || 0.2
 Order now and we'll throw in a free fast charging cable. || 0.1
 If you want it, type 'sold' in the chat — let me see who's serious. || 0.1
-Okay, let me put it back for now. || 0.05
 @lower
+Okay, let me put it back for now. || 0.05
 Missed it? Don't worry — number 2 is even better. || 0.1
 Number 2, Wireless Earbuds, is live on link 2. We only have fifty units. || 0.1
 Tired of the noise on your commute? || 0.3
@@ -28,13 +28,13 @@ The fit is snug and they won't fall out when you run. || 0.1
 Retail is 198, but today it's just 99 — that's half price. || 0.2
 Order now and we'll throw in a carrying pouch. || 0.1
 Tap the link and grab yours — these won't last long. || 0.1
-Hold on — the pink power bank is back by popular demand. Let me grab it. || 0.1
 @lift
+Hold on — the pink power bank is back by popular demand. Let me grab it. || 0.1
 Here it is — Number 1, Power Bank, is live on link 1 again. Fifty units, half price. || 0.2
 Twenty thousand milliamp hours — two full charges for any phone, and it's airline approved. || 0.1
 Retail is 158, today it's just 79. Say sold in the chat if you want one. || 0.1
-Okay, back it goes. || 0.05
 @lower
+Okay, back it goes. || 0.05
 If you missed that one, stay with me — number 3 is even better. || 0.1
 Number 3, 3-in-1 Cable, is live on link 3. We only have fifty units. || 0.1
 Still carrying three different cables? || 0.3
@@ -53,13 +53,13 @@ Three speed settings, and the lowest one is barely noticeable. || 0.1
 Retail is 98, but today it's just 49 — that's half price. || 0.2
 Order now and we'll throw in a USB charging cord. || 0.1
 The link is open right now — say 'sold' in the chat and I'll know you're in. || 0.1
-Quick one — you keep asking about the pink power bank. Here, let me pick it up. || 0.1
 @lift
+Quick one — you keep asking about the pink power bank. Here, let me pick it up. || 0.1
 Number 1, Power Bank, is live on link 1 once more — fifty units left at half price. || 0.2
 Twenty-two point five watt fast charge gets you to fifty percent in thirty minutes. || 0.1
 Your order ships with a free fast charging cable. || 0.1
-There — back on the table. || 0.05
 @lower
+There — back on the table. || 0.05
 Gone already? Don't worry — number 5 is even better. || 0.1
 Number 5, Smart Watch, is live on link 5. We only have fifty units. || 0.1
 Want to track your health all day? || 0.3
@@ -78,13 +78,13 @@ Five hundred milliliters — the perfect size for your bag. || 0.1
 Retail is 178, but today it's just 89 — that's half price. || 0.2
 Order now and we'll throw in a cleaning brush. || 0.1
 Fifty units at this price — type 'sold' before they're gone. || 0.1
-Let me show you the pink power bank again before it sells out. || 0.1
 @lift
+Let me show you the pink power bank again before it sells out. || 0.1
 Number 1, Power Bank, is live on link 1 — only fifty units at half price. || 0.2
 Slim, pocket-sized, and airline approved — take it anywhere you go. || 0.1
 Retail is 158, today just 79. Type sold and I'll see it in the chat. || 0.1
-Okay, putting it back. || 0.05
 @lower
+Okay, putting it back. || 0.05
 If you missed that one, stay with me — number 7 is even better. || 0.1
 Number 7, Storage Box, is live on link 7. We only have fifty units. || 0.1
 Is your desk buried under clutter? || 0.3
@@ -103,13 +103,13 @@ Automatic shut-off when the water runs out, so it's safe. || 0.1
 Retail is 278, but today it's just 139 — that's half price. || 0.2
 Order now and we'll throw in a bottle of essential oil. || 0.1
 Tap the link and grab yours — these won't last long. || 0.1
-One sec — let me pick up the power bank again for the new viewers. || 0.1
 @lift
+One sec — let me pick up the power bank again for the new viewers. || 0.1
 Here we go — Number 1, Power Bank, is live on link 1 again. Fifty units, half price. || 0.2
 Twenty thousand milliamp hours — that's two full charges for any phone. || 0.1
 And it's airline approved, so you can carry it on the plane. || 0.1
-Back it goes. || 0.05
 @lower
+Back it goes. || 0.05
 Gone already? Don't worry — number 9 is even better. || 0.1
 Number 9, Portable Blender, is live on link 9. We only have fifty units. || 0.1
 Want fresh juice at the gym? || 0.3
@@ -128,13 +128,13 @@ The compact body sits flush with your car's console. || 0.1
 Retail is 138, but today it's just 69 — that's half price. || 0.2
 Order now and we'll throw in a short charging cable. || 0.1
 The link is open right now — say 'sold' in the chat and I'll know you're in. || 0.1
-New here? Let me show you the pink power bank once more. || 0.1
 @lift
+New here? Let me show you the pink power bank once more. || 0.1
 Number 1, Power Bank, is live on link 1 once more. Fifty units, half price. || 0.2
 Twenty-two point five watt fast charge — fifty percent in thirty minutes. || 0.1
 Order now and we'll add a free fast charging cable. || 0.1
-Alright, back on the table. || 0.05
 @lower
+Alright, back on the table. || 0.05
 If you missed that one, stay with me — number 11 is even better. || 0.1
 Number 11, Eye-protection Lamp, is live on link 11. We only have fifty units. || 0.1
 Reading at night hurting your eyes? || 0.3
@@ -153,13 +153,13 @@ It folds flat and runs on USB — perfect for travel. || 0.1
 Retail is 158, but today it's just 79 — that's half price. || 0.2
 Order now and we'll throw in a travel pouch. || 0.1
 Fifty units at this price — type 'sold' before they're gone. || 0.1
-Let me bring the power bank out one more time — it's still the top ask. || 0.1
 @lift
+Let me bring the power bank out one more time — it's still the top ask. || 0.1
 Number 1, Power Bank, is live on link 1 again — fifty units, half price. || 0.2
 Slim, pocket-sized, and airline approved — fits anywhere. || 0.1
 Retail 158, today 79. Say sold in the chat if you want it. || 0.1
-Okay, back it goes. || 0.05
 @lower
+Okay, back it goes. || 0.05
 Gone already? Don't worry — number 13 is even better. || 0.1
 Number 13, Face Mask Set, is live on link 13. We only have fifty units. || 0.1
 Want glowing skin on a budget? || 0.3
@@ -178,13 +178,13 @@ Shea butter and vitamin E repair dry, cracked skin overnight. || 0.1
 Retail is 118, but today it's just 59 — that's half price. || 0.2
 Order now and we'll throw in a lip balm. || 0.1
 Tap the link and grab yours — these won't last long. || 0.1
-Hold on — let me grab the pink power bank and show it up close. || 0.1
 @lift
+Hold on — let me grab the pink power bank and show it up close. || 0.1
 Here it is — Number 1, Power Bank, is live on link 1. Fifty units, half price. || 0.2
 Twenty thousand milliamp hours — two full charges for any phone. || 0.1
 Twenty-two point five watt fast charge — half full in thirty minutes. || 0.1
-There, back on the table. || 0.05
 @lower
+There, back on the table. || 0.05
 If you missed that one, stay with me — number 15 is even better. || 0.1
 Number 15, Tote Bag, is live on link 15. We only have fifty units. || 0.1
 Need a bag that fits everything? || 0.3
@@ -203,13 +203,13 @@ It runs on two AAA batteries that last for months. || 0.1
 Retail is 78, but today it's just 39 — that's half price. || 0.2
 Order now and we'll throw in a measuring spoon set. || 0.1
 The link is open right now — say 'sold' in the chat and I'll know you're in. || 0.1
-Let me pick up the power bank again for anyone who just joined. || 0.1
 @lift
+Let me pick up the power bank again for anyone who just joined. || 0.1
 Number 1, Power Bank, is live on link 1 once more — fifty units at half price. || 0.2
 Airline approved, slim, and it charges your phone two full times. || 0.1
 Retail is 158, today just 79. Type sold in the chat. || 0.1
-Okay, putting it back. || 0.05
 @lower
+Okay, putting it back. || 0.05
 Gone already? Don't worry — number 17 is even better. || 0.1
 Number 17, Phone Stand, is live on link 17. We only have fifty units. || 0.1
 Tired of holding your phone while watching? || 0.3
@@ -228,13 +228,13 @@ Pair two together for true stereo sound. || 0.1
 Retail is 338, but today it's just 169 — that's half price. || 0.2
 Order now and we'll throw in a carrying strap. || 0.1
 Fifty units at this price — type 'sold' before they're gone. || 0.1
-One last look at the pink power bank for now — let me grab it. || 0.1
 @lift
+One last look at the pink power bank for now — let me grab it. || 0.1
 Here it is — Number 1, Power Bank, is live on link 1 again. Fifty units, half price. || 0.2
 Twenty thousand milliamp hours, twenty-two point five watt fast charge. || 0.1
 Retail 158, today 79 — and a free charging cable with every order. || 0.1
-Okay, back it goes. || 0.05
 @lower
+Okay, back it goes. || 0.05
 If you missed that one, stay with me — number 19 is even better. || 0.1
 Number 19, Travel Pouch Set, is live on link 19. We only have fifty units. || 0.1
 Can't find anything in your suitcase? || 0.3

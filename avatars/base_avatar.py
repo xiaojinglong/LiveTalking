@@ -407,6 +407,9 @@ class BaseAvatar:
 
     def process_frames(self,quit_event):
         enable_transition = False  # 设置为False禁用过渡效果，True启用
+        self._fade_left = 0
+        self._fade_total = 0
+        self._last_out_frame = None
         
         _last_speaking = False
         _transition_start = time.time()
@@ -426,6 +429,17 @@ class BaseAvatar:
             
             # 检测状态变化
             current_speaking = not (audio_frames[0].type!=0 and audio_frames[1].type!=0)
+
+            # 切镜淡化：音频帧 userdata 可携带 {'xfade': N}，从上一输出帧平滑过渡 N 帧
+            for audio_frame in audio_frames:
+                uv = (audio_frame.userdata or {}).get('xfade')
+                if uv:
+                    try:
+                        self._fade_total = max(1, int(uv))
+                    except (TypeError, ValueError):
+                        self._fade_total = 0
+                    self._fade_left = self._fade_total
+                    break
             if current_speaking != _last_speaking:
                 logger.info(f"状态切换：{'说话' if _last_speaking else '静音'} → {'说话' if current_speaking else '静音'}")
                 _transition_start = time.time()
@@ -473,6 +487,16 @@ class BaseAvatar:
                     combine_frame = current_frame
 
             
+            # 切镜淡化：按剩余帧数与上一输出帧混合（alpha 递增到接近 1）
+            fade_left = getattr(self, '_fade_left', 0)
+            last_frame = getattr(self, '_last_out_frame', None)
+            if fade_left > 0 and last_frame is not None:
+                total = max(1, getattr(self, '_fade_total', fade_left))
+                alpha = (total - fade_left + 1) / (total + 1)
+                combine_frame = cv2.addWeighted(last_frame, 1.0 - alpha, combine_frame, alpha, 0)
+                self._fade_left = fade_left - 1
+            self._last_out_frame = combine_frame
+
             # 使用统一输出接口推送视频帧
             self.output.push_video_frame(combine_frame)
             self.record_video_data(combine_frame)

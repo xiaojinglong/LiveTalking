@@ -4,7 +4,9 @@
   1. 读取话术脚本（每行 ``话术 || 句后停顿秒``；指令行 ``@lift`` / ``@lower`` 只做动作不说话）。
   2. 订阅 127.0.0.1:8010 的 SSE 事件流，按 request_id 精确匹配。
   3. 逐句 POST /human；收到该句的 status=end 才推进下一句（不抢话）。
-  4. 指令行触发 01 号充电宝拿起/放下动作，等 action_done 后再继续。
+  4. @lift / @lower 指令行发起 01 号充电宝拿放动作后立即继续播下一句，
+     让动作画面与拿放台词并行；本句播完后再等 action_done，确保讲解句一定
+     在拿稳之后才开始。
   5. 一轮播完从头循环，直到收到 SIGTERM/SIGINT。
 
 设计要点：
@@ -171,6 +173,8 @@ class Orchestrator:
         # 因此延迟到 run() 中初始化。
         self.session: Optional[aiohttp.ClientSession] = None
         self.stopping = False
+        # 已发起但尚未确认完成的动作任务 (action, request_id, Task[bool])
+        self.pending_action: Optional[tuple[str, str, asyncio.Task]] = None
 
     async def post(self, payload: dict) -> bool:
         try:
@@ -187,7 +191,19 @@ class Orchestrator:
             logger.error("/human 请求失败: %s", exc)
             return False
 
-    async def send_action(self, action: str, request_id: str) -> bool:
+    async def _await_action(self, action: str, request_id: str) -> bool:
+        ev = await self.bus.wait_for(request_id, {"action_done", "action_error"}, self.args.action_timeout)
+        if not ev or ev.get("status") != "action_done":
+            logger.error("动作 %s 未完成: %s", action, ev)
+            return False
+        logger.info("动作 %s 完成", action)
+        return True
+
+    async def start_action(self, action: str, request_id: str) -> bool:
+        """发起动作后不阻塞，返回后编排器立刻可以喂下一句台词（动作与口播并行）。"""
+        if self.pending_action is not None:
+            if not await self.finish_pending_action():
+                return False
         ok = await self.post({
             "sessionid": self.args.session,
             "text": "",
@@ -197,12 +213,23 @@ class Orchestrator:
         })
         if not ok:
             return False
-        ev = await self.bus.wait_for(request_id, {"action_done", "action_error"}, self.args.action_timeout)
-        if not ev or ev.get("status") != "action_done":
-            logger.error("动作 %s 未完成: %s", action, ev)
-            return False
-        logger.info("动作 %s 完成", action)
+        self.pending_action = (
+            action,
+            request_id,
+            asyncio.create_task(self._await_action(action, request_id)),
+        )
+        logger.info("动作 %s 已发起（与口播并行）", action)
         return True
+
+    async def finish_pending_action(self) -> bool:
+        if self.pending_action is None:
+            return True
+        action, _rid, task = self.pending_action
+        self.pending_action = None
+        ok = await task
+        if ok:
+            logger.info("动作 %s 已就绪，继续下一句", action)
+        return ok
 
     async def speak(self, text: str, request_id: str) -> bool:
         ok = await self.post({
@@ -242,17 +269,21 @@ class Orchestrator:
                     rid = str(uuid.uuid4())
                     directive = line.text.strip().lower()
 
-                    # 动作指令行：只做动作不说话（@lift 拿起 / @lower 放下）。
+                    # 动作指令行：发起动作后立即继续，让下一句台词与动作并行渲染。
                     if directive in ACTION_DIRECTIVES:
                         if self.args.actions:
                             action = directive[1:]
-                            if not await self.send_action(action, rid + "-" + action):
+                            if not await self.start_action(action, rid + "-" + action):
                                 return 3
                         continue
 
                     if not await self.speak(line.text, rid):
                         return 4
                     logger.info("[%d/%d] 播完: %s", idx + 1, len(self.lines), line.text[:50])
+
+                    # 本句播完后再确认动作已完成（拿稳/放下）再进入下一句。
+                    if not await self.finish_pending_action():
+                        return 3
 
                     # 当前句播完后插入排队问答（当前脚本未配置则跳过）。
                     if self.qa and idx % self.args.qa_every == self.args.qa_every - 1:
@@ -270,6 +301,11 @@ class Orchestrator:
                     break
                 logger.info("第 %d 轮完成，重新开始", round_no)
         finally:
+            if self.pending_action is not None:
+                task = self.pending_action[2]
+                if not task.done():
+                    task.cancel()
+                self.pending_action = None
             await self.bus.stop()
             await self.session.close()
         return 0
