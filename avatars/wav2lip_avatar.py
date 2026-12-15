@@ -140,12 +140,21 @@ class LipReal(BaseAvatar):
         self.frame_list_cycle,self.face_list_cycle,self.coord_list_cycle = avatar
 
         self.product_frames = None
+        self.product_bounds = None
         action_avatar = os.environ.get('PRODUCT1_VERIFIED_ACTION_AVATAR')
         if action_avatar and action_avatar == os.environ.get('PRODUCT_ACTION_AVATAR') and action_avatar != 'wav2lip_product1_action':
             self.product_frames = load_avatar(action_avatar)
             sizes = tuple(map(len, self.product_frames))
-            if len(set(sizes)) != 1 or sizes[0] < 400:
+            if len(set(sizes)) != 1 or not sizes[0]:
                 raise ValueError(f'Invalid product action frame counts: {sizes}')
+            try:
+                start, hold_start, hold_end, end = map(
+                    int, os.environ.get('PRODUCT1_ACTION_BOUNDS', '').split(','))
+            except ValueError:
+                raise ValueError('Set PRODUCT1_ACTION_BOUNDS=start,hold_start,hold_end,end') from None
+            if not 0 <= start < hold_start < hold_end < end < sizes[0]:
+                raise ValueError('Product action bounds must increase and fit the action frames')
+            self.product_bounds = start, hold_start, hold_end, end
             if self.product_frames[0][0].shape != self.frame_list_cycle[0].shape:
                 raise ValueError('Product action and main avatar video sizes must match')
             if self.product_frames[1][0].shape != self.face_list_cycle[0].shape:
@@ -153,6 +162,7 @@ class LipReal(BaseAvatar):
         self.product_pos = 0
         self.product_phase = None
         self.product_direction = 1
+        self.product_request = None
         self.asr = MelASR(opt,self)
         self.asr.warm_up()
 
@@ -160,35 +170,51 @@ class LipReal(BaseAvatar):
         selected = super().frame_indices(index, length, audio_frames)
         if self.product_frames is None:
             return selected
-        # 25 fps: after the initial take, loop only the held position, not the pickup.
-        hold_start, hold_end = 302, 321
+        start, hold_start, hold_end, end = self.product_bounds
         for i in range(self.batch_size):
-            for frame in audio_frames[i*2:i*2+2]:
+            pair = audio_frames[i*2:i*2+2]
+            for frame in pair:
                 event = frame.userdata or {}
-                if event.get('status') != 'start':
-                    continue
                 action = event.get('product_action')
+                if not action:
+                    continue
+                frame.userdata = {}
+                request_id = event['request_id']
                 if action == 'lift' and self.product_phase is None:
-                    self.product_pos = 0
+                    self.product_pos = start
                     self.product_direction = 1
                     self.product_phase = 'lift'
-                elif action == 'lower' and self.product_phase is not None:
+                elif action == 'lower' and self.product_phase == 'hold':
                     self.product_phase = 'lower'
+                elif (action, self.product_phase) in (('lift', 'hold'), ('lower', None)):
+                    frame.userdata = {'status': 'action_done', 'request_id': request_id}
+                    continue
+                else:
+                    frame.userdata = {'status': 'action_error', 'request_id': request_id}
+                    continue
+                self.product_request = request_id
             if self.product_phase is None:
                 continue
-            selected[i] = length + self.product_pos
+            pos = self.product_pos
+            selected[i] = length + pos
+            if ((self.product_phase == 'lift' and pos == hold_start)
+                    or (self.product_phase == 'lower' and pos == end)):
+                # Emit on the audio paired with the actual target video frame.
+                marker = next((frame for frame in reversed(pair) if not frame.userdata), None)
+                if marker is not None:
+                    marker.userdata = {'status': 'action_done', 'request_id': self.product_request}
+                    self.product_request = None
+                    self.product_phase = 'hold' if self.product_phase == 'lift' else None
+                elif self.product_phase != 'hold':
+                    continue  # Keep this endpoint until a notification slot is free.
             if self.product_phase == 'hold':
-                if self.product_pos >= hold_end:
+                if pos >= hold_end:
                     self.product_direction = -1
-                elif self.product_pos <= hold_start:
+                elif pos <= hold_start:
                     self.product_direction = 1
                 self.product_pos += self.product_direction
-            else:
+            elif self.product_phase is not None:
                 self.product_pos += 1
-                if self.product_phase == 'lift' and self.product_pos >= hold_start:
-                    self.product_phase = 'hold'
-                if self.product_pos >= len(self.product_frames[0]):
-                    self.product_phase = None
         return selected
 
     def _frame_data(self, idx, track):

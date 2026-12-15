@@ -107,15 +107,13 @@ class SherpaOnnxTTS(BaseTTS):
                 stream, sr_orig=audio.sample_rate, sr_new=self.sample_rate
             )
 
-        streamlen = stream.shape[0]
-        idx = 0
-        while streamlen >= self.chunk and self.state == State.RUNNING:
-            eventpoint = {}
-            streamlen -= self.chunk
-            if idx == 0:
-                eventpoint = {"status": "start", "text": text}
-            elif streamlen < self.chunk:
-                eventpoint = {"status": "end", "text": text}
-            eventpoint.update(**textevent)
-            self.parent.put_audio_frame(stream[idx:idx + self.chunk], eventpoint)
-            idx += self.chunk
+        for idx in range(0, len(stream), self.chunk):
+            if self.state != State.RUNNING:
+                return
+            chunk = stream[idx:idx + self.chunk]
+            if len(chunk) < self.chunk:
+                chunk = np.pad(chunk, (0, self.chunk - len(chunk)))
+            eventpoint = {**textevent, 'status': 'start', 'text': text} if idx == 0 else {}
+            self.parent.put_audio_frame(chunk, eventpoint)
+        if len(stream) and self.state == State.RUNNING:
+            self.parent.asr.put_silent_marker({**textevent, 'status': 'end', 'text': text})

@@ -73,16 +73,27 @@ async def human(request):
         if avatar_session is None:
             return json_error("session not found")
 
+        request_id = params.get('request_id')
+        if request_id is not None and (not isinstance(request_id, str) or not 0 < len(request_id) <= 80):
+            return json_error('invalid request_id')
+
+        if params.get('type') == 'product_action':
+            action = params.get('product_action')
+            if not request_id or action not in ('lift', 'lower') or params.get('interrupt'):
+                return json_error('invalid product action request')
+            if not getattr(avatar_session, 'product_bounds', None):
+                return json_error('no verified product action configured')
+            avatar_session.asr.put_silent_marker({'product_action': action, 'request_id': request_id})
+            return json_ok()
+
         if params.get('interrupt'):
             avatar_session.flush_talk()
 
-        datainfo = {}
+        datainfo = {'request_id': request_id} if request_id else {}
         if params.get('tts'):  # tts 参数透传（voice, emotion 等）
             datainfo['tts'] = params.get('tts')
 
         if params['type'] == 'echo':
-            if params.get('product_action') in ('lift', 'lower'):
-                datainfo['product_action'] = params['product_action']
             avatar_session.put_msg_txt(params['text'], datainfo)
         elif params['type'] == 'chat':
             llm_response = request.app.get("llm_response")
@@ -201,6 +212,7 @@ async def sse_handler(request):
     avatar_session.add_msgqueue(msgqueue)
 
     try:
+        await response.write(b'event: ready\ndata: {}\n\n')
         while True:
             try:
                 msg = msgqueue.get_nowait()

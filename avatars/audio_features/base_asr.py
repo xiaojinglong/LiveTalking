@@ -53,6 +53,9 @@ class BaseASR:
     def put_audio_frame(self,audio_chunk:NDArray[np.float32],datainfo:dict): #16khz 20ms pcm
         self.queue.put(AudioFrameData(data=audio_chunk,type=0,userdata=datainfo))
 
+    def put_silent_marker(self, eventpoint: dict):
+        self.queue.put(AudioFrameData(np.zeros(self.chunk, dtype=np.float32), 1, eventpoint))
+
     #return frame:audio pcm; type: 0-normal speak, 1-silence; eventpoint:custom event sync with audio
     def get_audio_frame(self)->AudioFrameData:        
         try:

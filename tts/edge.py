@@ -19,28 +19,24 @@ class EdgeTTS(BaseTTS):
         t = time.time()
         asyncio.new_event_loop().run_until_complete(self.__main(voicename,text))
         logger.info(f'-------edge tts time:{time.time()-t:.4f}s')
-        if self.input_stream.getbuffer().nbytes<=0: #edgetts err
-            logger.error('edgetts err!!!!!')
-            return
-        
-        self.input_stream.seek(0)
-        stream = self.__create_bytes_stream(self.input_stream)
-        streamlen = stream.shape[0]
-        idx=0
-        while streamlen >= self.chunk and self.state==State.RUNNING:
-            eventpoint={}
-            streamlen -= self.chunk
-            if idx==0:
-                eventpoint={'status':'start','text':text}
-            elif streamlen<self.chunk:
-                eventpoint={'status':'end','text':text}
-            eventpoint.update(**textevent) #eventpoint={'status':'end','text':text,'msgevent':textevent}
-            self.parent.put_audio_frame(stream[idx:idx+self.chunk],eventpoint)
-            idx += self.chunk
-        #if streamlen>0:  #skip last frame(not 20ms)
-        #    self.queue.put(stream[idx:])
-        self.input_stream.seek(0)
-        self.input_stream.truncate() 
+        try:
+            if not self.input_stream.getbuffer().nbytes:
+                return  # Missing audio cannot produce a successful end event.
+            self.input_stream.seek(0)
+            stream = self.__create_bytes_stream(self.input_stream)
+            for idx in range(0, len(stream), self.chunk):
+                if self.state != State.RUNNING:
+                    return
+                audio = stream[idx:idx + self.chunk]
+                if len(audio) < self.chunk:
+                    audio = np.pad(audio, (0, self.chunk - len(audio)))
+                eventpoint = {**textevent, 'status': 'start', 'text': text} if idx == 0 else {}
+                self.parent.put_audio_frame(audio, eventpoint)
+            if len(stream) and self.state == State.RUNNING:
+                self.parent.asr.put_silent_marker({**textevent, 'status': 'end', 'text': text})
+        finally:
+            self.input_stream.seek(0)
+            self.input_stream.truncate()
 
     def __create_bytes_stream(self,byte_stream):
         #byte_stream=BytesIO(buffer)

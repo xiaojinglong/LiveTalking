@@ -960,16 +960,18 @@ setInterval(() => {
 
 /* ══════════ 发送 ══════════ */
 
-async function postHuman(text, productAction) {
+async function postHuman(text, requestId, productAction) {
   const r = await fetch('/human', {
     method:'POST',
     headers:{ 'Content-Type':'application/json' },
-    body: JSON.stringify({ sessionid:'0', text, type:'echo',
-      interrupt: productAction ? false : $('interrupt').checked,
-      product_action: productAction })
+    body: JSON.stringify({ sessionid:'0', text, type:productAction ? 'product_action' : 'echo',
+      interrupt: !requestId && $('interrupt').checked,
+      request_id:requestId, product_action:productAction })
   });
   if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.json().catch(()=>({}));
+  const result = await r.json();
+  if (result.code !== 0) throw new Error(result.msg || result.message || '请求未被接收');
+  return result;
 }
 
 function quickSend(e) {
@@ -1056,8 +1058,8 @@ function tpl(key){
 /* ══════════ 编排队列 ══════════ */
 let items = [], cursor = 0, running = false, paused = false, timer = null, total = 0;
 /* 事件驱动的"说完再切"：qaQueue=待插播的问答, awaiting=当前正在等播完的句子,
-   doneTimer=兜底超时, es=SSE事件源, qaMode=当前播的是问答(用于日志标记) */
-let qaQueue = [], awaiting = null, doneTimer = null, es = null, qaMode = false;
+   doneTimer=确认超时, es=SSE事件源 */
+let qaQueue = [], awaiting = null, doneTimer = null, es = null;
 let speakSeq = 0;   /* 句子序号：只允许"当前句"的兜底定时器生效，防过期定时器误跳 */
 
 function parseScript() {
@@ -1109,41 +1111,72 @@ function setStatus(label, text, active){
 /* ── 事件驱动调度：一句说完后才推进下一句 ── */
 /* speak: 发送一句并登记 awaiting；isQA=是否为插播问答 */
 async function speak(text, isQA){
-  qaMode = !!isQA;
   setStatus(isQA ? '准备回答' : '准备中', '语音合成中…', true);
   addLog(text + (isQA ? '  [问答]' : ''), false);
-  const productAction = !isQA && new URLSearchParams(location.search).get('demo') === '1'
-    ? actionForProductCue(text) : undefined;
-  if (!isQA) handleProductCue(text);
-  /* 估算这句音频时长(英文约14字符/秒)+TTS合成缓冲，作为 SSE 失效时的兜底推进 */
-  const estMs = Math.max(5000, text.length / 14 * 1000 + 3500);
-  awaiting = { text:text, at:Date.now(), isQA:!!isQA, seq:++speakSeq };
-  /* 状态栏兜底：若 3s 内没等到 SSE start，也把本句文字显示出来，避免一直显示"合成中" */
-  const myText = text, myQA = !!isQA, mySeq = awaiting.seq;
-  setTimeout(() => {
-    if (awaiting && awaiting.seq === mySeq)
-      setStatus(myQA ? '正在回答' : '正在讲', myText, true);
-  }, 3000);
+  const actionPreview = isActionPreview();
+  const productAction = !isQA && actionPreview
+    ? (cursor === 0 ? 'lower' : actionForProductCue(text)) : undefined;
+  const mySeq = ++speakSeq;
+  const prefix = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  awaiting = { text, isQA:!!isQA, seq:mySeq, requestId:prefix };
   try {
-    await postHuman(text, isQA ? undefined : productAction);
+    await waitForEventStream();
+    if (awaiting?.seq !== mySeq) return;
+    if (productAction) {
+      setStatus(productAction === 'lift' ? '正在拿起' : '正在放下', '', true);
+      await sendProductAction(productAction, prefix + '-action');
+      if (awaiting?.seq !== mySeq) return;
+    }
+    if (!isQA) handleProductCue(text);
+    clearTimeout(doneTimer);
+    doneTimer = setTimeout(() => failSentence(mySeq, '没收到语音结束确认，已停止编排'),
+      Math.max(30000, text.length / 8 * 1000 + 20000));
+    await postHuman(text, prefix);
   } catch (err) {
-    addLog(text, true, err.message);
-    onSentenceDone(mySeq);
-    return;
+    failSentence(mySeq, err.message);
   }
-  clearTimeout(doneTimer);
-  doneTimer = setTimeout(() => onSentenceDone(mySeq), estMs);
 }
 
-/* 一句播完(SSE end 或兜底超时)：优先问答，其次脚本下一句
-   seq: 可选，若传入只处理该序号对应的句子，防止过期事件/定时器误触发 */
+let actionWait = null;
+function sendProductAction(action, requestId){
+  return new Promise((resolve, reject) => {
+    const finish = err => {
+      if (actionWait?.requestId !== requestId) return;
+      clearTimeout(timeout);
+      actionWait = null;
+      err ? reject(err) : resolve();
+    };
+    const timeout = setTimeout(() => finish(new Error('没有收到动作结束确认')), 30000);
+    actionWait = {requestId, finish};
+    postHuman('', requestId, action).catch(finish);
+  });
+}
+
+function failSentence(seq, message){
+  if (awaiting?.seq !== seq) return;
+  addLog(awaiting.text, true, message);
+  stopQueue();
+  setStatus('编排已停止', message, false);
+}
+
+/* 只由这条请求的媒体结束事件推进。 */
 function onSentenceDone(seq){
   if (!awaiting) return;
   if (seq != null && awaiting.seq !== seq) return;   /* 过期事件，忽略 */
+  const delivered = awaiting;
   awaiting = null;
   clearTimeout(doneTimer);
-  if (paused) return;
+  if (running && !delivered.isQA) {
+    scriptGap = items[cursor]?.gap ?? (parseFloat($('gap').value) || 2.5);
+    cursor++;
+    updateProgress();
+  }
+  continueQueue();
+}
 
+let scriptGap = null;
+function continueQueue(){
+  if (paused || awaiting) return;
   if (qaQueue.length){
     const q = qaQueue.shift();
     speak(q, true);
@@ -1156,19 +1189,12 @@ function onSentenceDone(seq){
     setStatus('已全部完成', total + ' 条话术 + 问答已播完', false);
     return;
   }
-  /* 脚本句：说完后再留一个自然停顿(取刚播完这句的 || 间隔)，再推进到下一句 */
-  const done = items[cursor];
-  const baseGap = done && done.gap != null ? done.gap : (parseFloat($('gap').value) || 2.5);
+  if (scriptGap == null) { tick(); return; }
+  const baseGap = scriptGap;
   timer = setTimeout(() => {
     timer = null;
-    if (!running || paused) return;
-    cursor++; updateProgress();
-    if (cursor >= items.length){
-      running = false; paused = false; setButtons(); hideProduct();
-      setStatus('已全部完成', total + ' 条话术 + 问答已播完', false);
-      return;
-    }
-    speak(items[cursor].text, false);
+    scriptGap = null;
+    continueQueue();
   }, Math.max(300, baseGap * 1000));
   setStatus('停顿 ' + baseGap.toFixed(1) + 's', '说完这句后继续', true);
 }
@@ -1181,10 +1207,11 @@ function showProduct(n){
   if (!p || !card) return;
   clearTimeout(pcHoldTimer); clearTimeout(pcHideTimer);
   $('pcNo').textContent = 'LINK ' + n;
-  $('pcZh').textContent = p.zh;
-  $('pcEn').textContent = p.en;
-  $('pcNow').textContent = p.price;
-  $('pcWas').textContent = '原价 ¥' + Math.round(parseInt(p.price.replace(/[^\d]/g,'')) / 0.5);
+  const actionSample = n === 1 && isActionPreview();
+  $('pcEn').textContent = actionSample ? 'Pink Power Bank' : p.en;
+  $('pcZh').textContent = actionSample ? '粉色充电宝' : p.zh;
+  $('pcNow').textContent = actionSample ? '实拍动作测试' : p.price;
+  $('pcWas').textContent = actionSample ? '型号与售价待核对' : '原价 ¥' + Math.round(parseInt(p.price.replace(/[^\d]/g,'')) / 0.5);
   $('pcIcon').innerHTML = '<path d="' + p.ic + '"/>';
   card.className = 'prod-card';       /* 重置 */
   void card.offsetWidth;              /* 触发重排，保证动画重放 */
@@ -1201,10 +1228,15 @@ function hideProduct(){
   card.classList.add('gone');
   pcHideTimer = setTimeout(() => card.classList.remove('show','gone'), 420);
 }
+function isActionPreview(){
+  const query = new URLSearchParams(location.search);
+  return query.get('demo') === '1' && query.get('product') === '1';
+}
+
 /* 只有第 1 款准备了实拍动作；问答不发送动作指令。 */
 function actionForProductCue(text){
   if (/^Number\s+1,.*?is live on link\s+1\b/i.test(text)) return 'lift';
-  if (/^Missed it\?.*\bnumber\s+2\b/i.test(text) || /^Number\s+2,.*?is live on link/i.test(text)) return 'lower';
+  if (/^Next up is number 2\b/i.test(text)) return 'lower';
 }
 
 /* 根据正在播的话术文本，决定拿起/展示/放下产品卡 */
@@ -1220,26 +1252,39 @@ function handleProductCue(text){
 }
 
 /* 订阅 SSE：TTS 真正播完时触发 onSentenceDone */
+let eventReady = false;
 function startEventStream(){
-  if (es) try { es.close(); } catch(e){}
+  if (es && es.readyState !== EventSource.CLOSED) return;
+  eventReady = false;
   try {
     es = new EventSource('/speak-events');
+    es.addEventListener('ready', () => { eventReady = true; });
+    es.onerror = () => { eventReady = false; };
     es.onmessage = ev => {
       let d; try { d = JSON.parse(ev.data); } catch(e){ return; }
-      /* status:start = 语音真正开始播这句话的瞬间，此刻才更新展示 → 音字同步 */
-      if (d.status === 'start'){
-        const isQA = awaiting ? awaiting.isQA : qaMode;
-        setStatus(isQA ? '正在回答' : '正在讲', d.text || '', true);
-        /* 产品卡已在 speak() 发送时触发，这里不再重复，避免 SSE 缺失时卡片不出现 */
+      if (actionWait && d.request_id === actionWait.requestId){
+        if (d.status === 'action_done') actionWait.finish();
+        if (d.status === 'action_error') actionWait.finish(new Error('当前动作尚未完成'));
+        return;
       }
-      if (d.status === 'end' && awaiting) onSentenceDone(awaiting.seq);
+      if (!awaiting || d.request_id !== awaiting.requestId) return;
+      if (d.status === 'start') setStatus(awaiting.isQA ? '正在回答' : '正在讲', d.text || '', true);
+      if (d.status === 'end') onSentenceDone(awaiting.seq);
     };
   } catch(e){}
 }
 
+async function waitForEventStream(){
+  startEventStream();
+  const deadline = Date.now() + 5000;
+  while (!eventReady && Date.now() < deadline)
+    await new Promise(resolve => setTimeout(resolve, 50));
+  if (!eventReady) throw new Error('没有连上媒体事件流');
+}
+
 /* 问答插队：当前空闲则立即播，正在播则排队，等当前句说完再播 */
 function enqueueQA(text){
-  if (!awaiting && !timer && qaQueue.length === 0){
+  if (!paused && !awaiting && !timer && qaQueue.length === 0){
     speak(text, true);
   } else {
     qaQueue.push(text);
@@ -1249,14 +1294,15 @@ function enqueueQA(text){
 
 function startQueue(){
   if (running && paused){ paused = false; setButtons();
-    if (!awaiting && !timer) tick(); return; }
+    if (!awaiting && !timer) continueQueue(); return; }
+  if (awaiting || running) return;
   items = parseScript();
   if (!items.length){ setStatus('没有内容','请先在上方输入每行一条弹幕'); return; }
-  qaQueue = []; awaiting = null; clearTimeout(doneTimer); clearTimeout(timer);
+  qaQueue = []; scriptGap = null; clearTimeout(doneTimer); clearTimeout(timer);
   cursor = 0; total = items.length; running = true; paused = false;
   setButtons(); updateProgress();
   startEventStream();
-  tick();
+  continueQueue();
 }
 
 function togglePause(){
@@ -1264,16 +1310,18 @@ function togglePause(){
   paused = !paused;
   if (paused){ clearTimeout(timer); timer = null; setStatus('已暂停','点击继续恢复', false); }
   else { setStatus('运行中','', true);
-    if (!awaiting && !timer) tick(); }
+    if (!awaiting && !timer) continueQueue(); }
   setButtons();
 }
 
 function stopQueue(){
   running = false; paused = false;
   clearTimeout(timer); timer = null;
-  clearTimeout(doneTimer); awaiting = null; qaQueue = [];
+  clearTimeout(doneTimer); awaiting = null; qaQueue = []; scriptGap = null;
+  if (actionWait) actionWait.finish(new Error('测试已停止'));
   hideProduct();
   if (es) try { es.close(); es = null; } catch(e){}
+  eventReady = false;
   setButtons();
   setStatus('已停止', '已发送 ' + cursor + ' 条，共 ' + total + ' 条', false);
   $('bar').style.width = '0%';
@@ -1365,9 +1413,14 @@ function saveScript(){
     let _rows = DEMO_EN_SCRIPT.split('\n').filter(s => s.trim() && !/^\s*\(PAUSE/i.test(s));
     const actionPreview = q.get('product') === '1';
     if (actionPreview){
-      const first = _rows.findIndex(s => actionForProductCue(s) === 'lift');
-      const last = _rows.findIndex(s => actionForProductCue(s) === 'lower');
-      if (first >= 0 && last > first) _rows = _rows.slice(first, last + 1);
+      _rows = [
+        'Hi, I’m Xiaoya. Before I pick anything up, here’s how this quick demo works.',
+        'Number 1, Pink Power Bank, is live on link 1 for this demonstration.',
+        'Here is the pink finish. I’ll hold it steady so you can see the front.',
+        'If you want a closer look, drop a question in the chat.',
+        'That was our first item. Thanks for taking a look with me.',
+        'Next up is number 2. We’re stopping here for this action test.'
+      ];
     }
     $('script').value = _rows.map(s => {
       const m = s.match(/^(.*?)\s*\|\|\s*[\d.]+\s*$/);
