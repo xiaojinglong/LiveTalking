@@ -44,6 +44,13 @@ class ShopeeRelayTest(unittest.TestCase):
         self.assertIn('0:a:0', argv)
         self.assertNotIn(payload()['response']['stream_url_list'][0]['play_url'], argv)
 
+    def test_rtsp_input_has_no_listen_timeout_option(self):
+        # FFmpeg 7+ reads -timeout as a listen-mode bind on the RTSP demuxer,
+        # which fails playback with "Address already in use" on a busy source.
+        argv = relay.build_command(self.parse(payload()))
+        self.assertNotIn('-timeout', argv)
+        self.assertNotIn('listen_timeout', argv)
+
     def test_rejects_wrong_or_ended_sessions(self):
         for overrides in ({'session_id': 124}, {'status': 0}, {'status': '42'},
                           {'end_time': 123}, {'end_time': None}, {'end_time': False},

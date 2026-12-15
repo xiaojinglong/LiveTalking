@@ -81,7 +81,7 @@ def build_command(destination, ffmpeg='ffmpeg'):
     return [
         ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'quiet',
         '-progress', 'pipe:1', '-stats_period', '5',
-        '-rtsp_transport', 'tcp', '-timeout', '8000000', '-i', SOURCE,
+        '-rtsp_transport', 'tcp', '-i', SOURCE,
         '-map', '0:v:0', '-map', '0:a:0',
         '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
         '-pix_fmt', 'yuv420p', '-r', '25', '-g', '50', '-bf', '0',
