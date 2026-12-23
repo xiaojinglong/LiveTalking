@@ -23,7 +23,7 @@
 | POST | `/v1/shops` | `start` / `stop` / `update` / `list` |
 | POST | `/v1/command` | `speak` / `action` / `interrupt` |
 | POST | `/v1/assets` | 形象/动作包同步（https 签名 URL + sha256，已打好包时用） |
-| POST | `/v1/assets/build` | **上传原始 MP4 → 执行端生成素材包**（异步任务，推荐） |
+| POST | `/v1/assets/build` | **上传原始 MP4 或参考录音 → 生成形象/动作包/音色素材**（异步任务，推荐） |
 | POST | `/v1/assets/jobs` | 查询素材生成任务（`get` / `list`），也可 `GET /v1/assets/jobs/{job_id}` |
 | GET | `/v1/assets/contact/{asset_id}` | 获取带帧号的抽帧联系表（标定动作帧号用） |
 | GET | `/v1/events` | 事件 SSE（可选 `?shop_id=`） |
@@ -156,6 +156,38 @@ curl -s -H "X-Gateway-Token: <TOKEN>" \
 **录制要求**（与 `AVATAR_VIDEO_SPEC.md` 一致）：
 - `kind=avatar`：竖屏、与主形象一致的分辨率（当前线上为 **544×960**，拍摄规范目标 720×1280；只要同店的形象包与动作包尺寸一致即可）、25fps、3~6 秒 MP4(H.264)，半身正脸、脸宽 ≥ 1/4 画面、全程静止、纯色背景均匀光。
 - `kind=action_pack`：**同一主播/机位/服装/灯光/分辨率**，连续录「空手待机 → 拿起商品 → 持握展示 → 放回桌面 → 回到待机」约 20~25 秒，手与商品全程不挡脸。
+
+### 2.7 声音素材生成（上传录音 → 复刻成可复用音色）
+
+与视频素材**同一个接口**：把 `kind` 设为 `voice`，上传一段 5~60 秒（推荐 10~30 秒）干净人声，执行端自动转 16kHz 单声道、做时长/静音/削波校验，并向常驻音色服务（`lt-voice-service`，底层 VoxCPM2，Apache-2.0 免费商用，30 语种含泰/越/印尼/马来/菲）注册为可复用音色。**零样本克隆，无需训练**，任务 `done` 即可使用。
+
+```bash
+curl -X POST http://127.0.0.1:18020/v1/assets/build \
+  -H "X-Gateway-Token: <TOKEN>" \
+  -F "asset_id=host_a_voice" \
+  -F "kind=voice" \
+  -F "audio=@host_a_sample.mp3"
+```
+
+也可用 JSON + https 签名 URL：`{"asset_id":"host_a_voice","kind":"voice","url":"https://...","sha256":"<64位hex>"}`。任务轮询方式与 2.6 相同，`done` 的 `result` 含：
+
+```json
+{"asset_id":"host_a_voice","kind":"voice","refaudio":"voice:host_a_voice",
+ "duration":12.4,"sample_rate":16000,"sha256":"...","registered":true}
+```
+
+**使用方式**：在 `POST /v1/shops` 的 `start` / `update` 里把 `refaudio` 填成上图的 `refaudio` 值：
+
+```json
+{"action":"start","shop_id":"shop_a","avatar":"host_a_idle",
+ "refaudio":"voice:host_a_voice","action_pack":{...},"stream_config":{...}}
+```
+
+此后该店所有 `speak` 文本由音色服务用克隆音色实时合成并驱动口型；单句也可在 `POST /v1/command` 的 `tts` 里临时覆盖 `"ref_file":"voice:<另一音色>"`，或传 `cfg_value` / `style` 调整表现力。`rate` 对克隆音色不生效（EdgeTTS 专用）。
+
+**录音要求**：单一说话人、安静无回声、无背景音乐、正常语速，WAV/MP3/M4A/OGG/FLAC，≤20MB；有效语音占比需 ≥30%、RMS ≥0.005、无削波，否则任务失败并提示重录。克隆真人声音必须取得本人授权，且 Shopee 的 AI 直播标识与多店可区分要求仍需满足。
+
+**边界**：音色服务仅监听执行端 `127.0.0.1:8021`（与网关同 token），不新增公司网关入站路由；模型（VoxCPM2，2B，权重约 4.6GB）首次启动需加载约 8GB 显存，加载期间 `/health` 返回 `loading: true`。云端 4090 实测：单句冷合成 RTF≈0.9（3.7s 音频约 3.2s），相同文本命中缓存约 0.04s，加载后单店从 `speak` 到 `status:end` 约 4.5s。合成按句串行并缓存 16kHz PCM，2~3 店并发的实时性需按实际话术长度压测，后续可改流式合成降低首包延迟。
 
 ## 3. 从现有本地编排切换到网关编排
 
