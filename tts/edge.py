@@ -17,7 +17,7 @@ class EdgeTTS(BaseTTS):
     # 固定话术(演示脚本/常用问答)重复播放时复用已合成的 16k PCM，省去云端往返。
     # 仅缓存音频数据本身，start/end 事件仍按每次播放重新构造。
     _audio_cache = OrderedDict()
-    _audio_cache_max = 256
+    _audio_cache_max = 1024
     edge_max_attempts = max(1, int(os.environ.get('EDGE_TTS_ATTEMPTS', '3')))
 
     def txt_to_audio(self,msg:tuple[str, dict]):

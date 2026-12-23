@@ -66,11 +66,38 @@ def build_orch_args(shop_id: str, cfg: dict, global_args) -> argparse.Namespace:
 
 
 class MultiLoop:
-    def __init__(self, shops: dict[str, dict], global_args):
-        self.shops = shops
+    def __init__(self, shops: dict[str, dict], global_args, config_path: str = ''):
+        self.shops = dict(shops)
         self.global_args = global_args
+        self.config_path = config_path
         self.stopping = False
         self._orchs: dict[str, auto_loop.Orchestrator] = {}
+        self._cfgs: dict[str, dict] = {}
+        self._tasks: dict[str, asyncio.Task] = {}
+
+    def _start_shop(self, shop_id: str, cfg: dict) -> None:
+        self._cfgs[shop_id] = dict(cfg)
+        self._tasks[shop_id] = asyncio.create_task(self.run_shop(shop_id, cfg))
+
+    async def reload(self, shops: dict) -> None:
+        """热加载店铺编排配置：新增启动、移除停止、变更重建。"""
+        wanted = {str(k): dict(v) for k, v in shops.items() if isinstance(v, dict)}
+        for shop_id in list(self._tasks):
+            if shop_id not in wanted or wanted[shop_id] != self._cfgs.get(shop_id):
+                orch = self._orchs.get(shop_id)
+                if orch:
+                    orch.request_stop()
+                task = self._tasks.pop(shop_id)
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                logger.info("店铺编排已停止: %s", shop_id)
+        for shop_id, cfg in wanted.items():
+            if shop_id not in self._tasks:
+                logger.info("热加载新店铺编排: %s", shop_id)
+                self._start_shop(shop_id, cfg)
 
     async def run_shop(self, shop_id: str, cfg: dict) -> None:
         token = _shop_var.set(shop_id)
@@ -99,14 +126,27 @@ class MultiLoop:
             _shop_var.reset(token)
 
     async def run(self) -> int:
-        tasks = [asyncio.create_task(self.run_shop(sid, cfg)) for sid, cfg in self.shops.items()]
-        logger.info("多店编排已启动，共 %d 路: %s", len(tasks), ", ".join(self.shops))
+        for sid, cfg in self.shops.items():
+            self._start_shop(sid, cfg)
+        logger.info("多店编排已启动，共 %d 路: %s", len(self._tasks), ", ".join(self._tasks))
+        mtime = os.stat(self.config_path).st_mtime_ns if self.config_path else None
         try:
-            await asyncio.gather(*tasks)
+            while self._tasks:
+                if mtime is not None:
+                    try:
+                        cur = os.stat(self.config_path).st_mtime_ns
+                        if cur != mtime:
+                            mtime = cur
+                            with open(self.config_path, encoding='utf-8') as fh:
+                                await self.reload(json.load(fh))
+                    except Exception:
+                        logger.exception("热加载店铺编排配置失败")
+                await asyncio.sleep(1.0)
         finally:
-            for t in tasks:
+            for t in self._tasks.values():
                 if not t.done():
                     t.cancel()
+            await asyncio.gather(*self._tasks.values(), return_exceptions=True)
         return 0
 
     def request_stop(self) -> None:
@@ -150,7 +190,7 @@ def main(argv=None) -> int:
         shops = all_shops
     if not shops:
         raise ValueError("没有匹配的店铺配置")
-    multi = MultiLoop(shops, args)
+    multi = MultiLoop(shops, args, config_path=args.shops_config)
 
     def on_signal(signum, _frame):
         logger.info("收到信号 %s，停止多店编排", signum)

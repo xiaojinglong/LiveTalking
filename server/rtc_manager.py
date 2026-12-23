@@ -185,6 +185,7 @@ class RTCManager:
         avatar_session = session_manager.get_session(sessionid)
 
         pc = RTCPeerConnection()
+        pc._shop_id = sessionid
         self.pcs.add(pc)
 
         @pc.on("connectionstatechange")
@@ -192,7 +193,10 @@ class RTCManager:
             logger.info("Connection state is %s", pc.connectionState)
             if pc.connectionState == "failed":
                 await pc.close()
+            if pc.connectionState in ("failed", "closed"):
                 self.pcs.discard(pc)
+                if not any(getattr(p, "_shop_id", None) == sessionid for p in self.pcs):
+                    session_manager.remove_session(sessionid)
 
         from server.webrtc import HumanPlayer
         player = HumanPlayer(avatar_session)
@@ -220,6 +224,16 @@ class RTCManager:
                 f.write(answer_sdp)
             logger.error(f"WHIP push handshake failed: {e}; SDP dumped to debug_offer.sdp / debug_answer.sdp")
             raise
+
+    async def stop_push(self, sessionid: str) -> bool:
+        """动态停店：关闭该店铺的 WHIP PeerConnection 并释放会话槽位。"""
+        targets = [pc for pc in list(self.pcs) if getattr(pc, "_shop_id", None) == sessionid]
+        for pc in targets:
+            await pc.close()
+            self.pcs.discard(pc)
+        session_manager.remove_session(sessionid)
+        logger.info("stop_push shop_id=%s (closed %d pc)", sessionid, len(targets))
+        return bool(targets) or session_manager.has_session(sessionid)
 
     async def shutdown(self):
         """关闭所有 PeerConnection"""

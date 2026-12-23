@@ -4,6 +4,8 @@
 
 import json
 import asyncio
+import os
+import re
 import threading
 from aiohttp import web
 
@@ -214,6 +216,11 @@ async def sse_handler(request):
     try:
         await response.write(b'event: ready\ndata: {}\n\n')
         while True:
+            # 会话被动态 stop / 重建后，quit_event 会置位；必须结束旧 SSE，
+            # 让编排端重连到新会话的事件队列，避免永远收不到 status:end。
+            quit_evt = getattr(avatar_session, 'quit_event', None)
+            if quit_evt is not None and quit_evt.is_set():
+                break
             try:
                 msg = msgqueue.get_nowait()
                 await response.write(f"data: {msg}\n\n".encode('utf-8'))
@@ -268,6 +275,59 @@ async def admin_sessions(request):
         return json_error(str(e))
 
 
+def _check_local_token(request) -> bool:
+    """控制面仅允许本机调用；若配置 LIVE_GATEWAY_TOKEN 则必须携带 X-Gateway-Token。"""
+    if request.remote not in ('127.0.0.1', '::1'):
+        return False
+    token = os.environ.get('LIVE_GATEWAY_TOKEN', '')
+    if token and request.headers.get('X-Gateway-Token') != token:
+        return False
+    return True
+
+
+async def shop_control(request):
+    """动态增删店铺会话（本机控制面，不暴露公网）。
+
+    GET  /api/live/shops                     -> 活跃店铺列表
+    POST /api/live/shops {"action":"start","shop_id":"shop_d","params":{...}}
+    POST /api/live/shops {"action":"stop","shop_id":"shop_d"}
+    """
+    if not _check_local_token(request):
+        return json_error('forbidden', 403)
+    rtc_manager = request.app.get('rtc_manager')
+    if rtc_manager is None:
+        return json_error('rtc_manager unavailable')
+    if request.method == 'GET':
+        return json_ok(data={'shops': list(session_manager.sessions)})
+    try:
+        body = await request.json()
+        action = body.get('action')
+        shop_id = body.get('shop_id', '')
+        if action == 'list':
+            return json_ok(data={'shops': list(session_manager.sessions)})
+        if not isinstance(shop_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', shop_id):
+            return json_error('invalid shop_id')
+        if action == 'start':
+            if session_manager.has_session(shop_id):
+                return json_ok(data={'shop_id': shop_id, 'status': 'already_running'})
+            from server.shop_config import load_shop_configs
+            params = dict(load_shop_configs().get(shop_id, {}))
+            extra = body.get('params')
+            if isinstance(extra, dict):
+                params.update(extra)
+            tpl = body.get('push_url') or os.environ.get('LIVE_PUSH_URL_TEMPLATE') or 'http://127.0.0.1:8890/live/{shop_id}/whip'
+            push_url = tpl.replace('{shop_id}', shop_id)
+            await rtc_manager.handle_rtcpush(push_url, shop_id, params=params)
+            return json_ok(data={'shop_id': shop_id, 'status': 'started', 'push_url': push_url})
+        if action == 'stop':
+            await rtc_manager.stop_push(shop_id)
+            return json_ok(data={'shop_id': shop_id, 'status': 'stopped'})
+        return json_error('invalid action')
+    except Exception as e:
+        logger.exception('shop_control exception:')
+        return json_error(str(e))
+
+
 # ─── 路由注册 ──────────────────────────────────────────────────────────────
 
 async def index(request):
@@ -292,6 +352,8 @@ def setup_routes(app):
     app.router.add_post("/is_speaking", is_speaking)
     app.router.add_get("/api/admin/config", admin_config)
     app.router.add_get("/api/admin/sessions", admin_sessions)
+    app.router.add_get('/api/live/shops', shop_control)
+    app.router.add_post('/api/live/shops', shop_control)
     app.router.add_get('/sse', sse_handler)
 
     # ── Local ASR endpoint (SenseVoice/FunASR) ── Issue #604 ──

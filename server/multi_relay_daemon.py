@@ -168,18 +168,35 @@ class ShopRelayWorker:
 class MultiRelayDaemon:
     def __init__(self, args):
         self.args = args
-        with open(args.shops_config, encoding="utf-8") as fh:
-            cfg = json.load(fh)
-        if not isinstance(cfg, dict) or not cfg:
-            raise ValueError("shops config 必须是非空对象")
         self.workers: dict[str, ShopRelayWorker] = {}
+        self.reload()
+
+    def reload(self) -> None:
+        """热加载店铺配置：新增启动、删除停止、变更重建（不重启守护进程）。"""
+        with open(self.args.shops_config, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        if not isinstance(cfg, dict):
+            raise ValueError("shops config 必须是对象")
         for shop_id, item in cfg.items():
             if not isinstance(item, dict):
                 raise ValueError(f"店铺 {shop_id} 配置必须是对象")
             for key in ("session_id", "allow_status", "cred_file"):
                 if key not in item:
                     raise ValueError(f"店铺 {shop_id} 缺少 {key}")
-            self.workers[str(shop_id)] = ShopRelayWorker(str(shop_id), item, args)
+        wanted = {str(k): v for k, v in cfg.items()}
+        for shop_id in list(self.workers):
+            if shop_id not in wanted or wanted[shop_id] != self.workers[shop_id].cfg:
+                w = self.workers.pop(shop_id)
+                logger.info("[%s] 配置变更或店铺移除，停止旧 relay", shop_id)
+                w._stop.set()
+                w._stop_child()
+                w.thread.join(timeout=10)
+        for shop_id, item in wanted.items():
+            if shop_id not in self.workers:
+                w = ShopRelayWorker(shop_id, item, self.args)
+                self.workers[shop_id] = w
+                w.thread.start()
+                logger.info("[%s] 热加载新店铺 relay（源 %s）", shop_id, w.source)
 
     def set_credential(self, shop_id: str, raw: bytes) -> None:
         if shop_id not in self.workers:
@@ -188,7 +205,8 @@ class MultiRelayDaemon:
 
     def start(self) -> None:
         for w in self.workers.values():
-            w.thread.start()
+            if not w.thread.is_alive():
+                w.thread.start()
         logger.info("多店推流守护已启动，共 %d 路: %s", len(self.workers), ", ".join(self.workers))
 
     def stop(self) -> None:
@@ -226,9 +244,17 @@ def main(argv=None) -> int:
         signal.signal(sig, on_signal)
 
     daemon.start()
+    mtime = os.stat(args.shops_config).st_mtime_ns
     try:
         while not stopping:
-            time.sleep(0.5)
+            time.sleep(1.0)
+            try:
+                cur = os.stat(args.shops_config).st_mtime_ns
+                if cur != mtime:
+                    mtime = cur
+                    daemon.reload()
+            except Exception as exc:
+                logger.error("热加载店铺配置失败: %s", exc)
     finally:
         daemon.stop()
     return 0
