@@ -73,6 +73,11 @@ def load_model(path):
 
 def load_avatar(avatar_id):
     avatar_path = f"./data/avatars/{avatar_id}"
+    # 编排下发并校验过的素材包落在缓存目录；本地预置包优先。
+    if not os.path.isdir(os.path.join(avatar_path, "full_imgs")):
+        cached = os.path.join("./data/cache/avatars", avatar_id)
+        if os.path.isdir(os.path.join(cached, "full_imgs")):
+            avatar_path = cached
     full_imgs_path = f"{avatar_path}/full_imgs" 
     face_imgs_path = f"{avatar_path}/face_imgs" 
     coords_path = f"{avatar_path}/coords.pkl"

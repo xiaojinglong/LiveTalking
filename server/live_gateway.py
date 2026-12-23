@@ -1,0 +1,504 @@
+"""编排端对接网关：执行端唯一对外入口（带鉴权的指令/事件通道）。
+
+职责边界：
+  编排服务负责所有数据（商品、话术、脚本、形象/音色映射、Shopee 凭据、评论问答）；
+  本网关只做鉴权、白名单校验、幂等、协议映射、事件回传，不产生内容决策、不落盘凭据。
+
+服务默认只监听 127.0.0.1:8020；跨机对接请通过 SSH 隧道 / 内网 VPN / mTLS 反向代理，
+禁止裸暴露公网。LIVE_GATEWAY_TOKEN 必须设置，所有请求需带 X-Gateway-Token。
+
+接口：
+  GET  /health                  健康检查
+  POST /v1/shops                start / stop / update / list
+  POST /v1/command              speak / action / interrupt
+  POST /v1/assets               形象/动作包同步（签名 URL + sha256）
+  GET  /v1/events               事件 SSE（可选 shop_id）
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+
+from aiohttp import ClientSession, ClientTimeout, web
+
+from utils.logger import logger
+
+SHOP_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
+REQ_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
+ASSET_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,60}")
+MAX_BODY = 256 * 1024
+
+TOKEN = os.environ.get("LIVE_GATEWAY_TOKEN", "")
+INTERNAL_BASE = os.environ.get("LIVE_INTERNAL_BASE", "http://127.0.0.1:8010").rstrip("/")
+RELAY_CONTROL = os.environ.get("LIVE_RELAY_CONTROL", "http://127.0.0.1:8030").rstrip("/")
+PUSH_URL_TPL = os.environ.get(
+    "LIVE_PUSH_URL_TEMPLATE", "http://127.0.0.1:8890/live/{shop_id}/whip"
+)
+CALLBACK_TOKEN = os.environ.get("LIVE_CALLBACK_TOKEN", "")
+
+
+def ok(data=None):
+    body = {"code": 0, "msg": "ok"}
+    if data is not None:
+        body["data"] = data
+    return web.json_response(body)
+
+
+def err(msg: str, status: int = 400):
+    return web.json_response({"code": -1, "msg": str(msg)}, status=status)
+
+
+@dataclass
+class ShopState:
+    shop_id: str
+    avatar: str = ""
+    refaudio: str = ""
+    action_pack: dict | None = None
+    run_id: str = ""
+    current_sku: str = ""
+    callback_url: str = ""
+    callback_token: str = ""
+    seen: OrderedDict = field(default_factory=OrderedDict)
+    rid_run: dict = field(default_factory=dict)
+    started_at: float = 0
+
+    def remember(self, request_id: str, run_id: str = "") -> bool:
+        if request_id in self.seen:
+            return False
+        self.seen[request_id] = time.time()
+        if len(self.seen) > 2000:
+            self.seen.popitem(last=False)
+        if run_id:
+            self.rid_run[request_id] = run_id
+        return True
+
+
+class Gateway:
+    def __init__(self):
+        self.shops: dict[str, ShopState] = {}
+        self.event_queue: asyncio.Queue = asyncio.Queue(maxsize=4000)
+        self.watchers: dict[str, asyncio.Task] = {}
+        self.client: ClientSession | None = None
+
+    async def startup(self, app):
+        if not TOKEN:
+            raise RuntimeError("LIVE_GATEWAY_TOKEN is required")
+        self.client = ClientSession()
+
+    async def cleanup(self, app):
+        for t in self.watchers.values():
+            t.cancel()
+        if self.client:
+            await self.client.close()
+
+    async def _internal(self, method: str, url: str, payload: dict | None = None, timeout: int = 20):
+        headers = {"X-Gateway-Token": TOKEN}
+        kwargs = {"headers": headers, "timeout": ClientTimeout(total=timeout)}
+        if payload is not None:
+            kwargs["json"] = payload
+        async with self.client.request(method, url, **kwargs) as resp:
+            raw = await resp.text()
+            try:
+                return resp.status, json.loads(raw)
+            except Exception:
+                return resp.status, {"raw": raw[:500]}
+
+    async def _emit(self, event: dict):
+        event.setdefault("ts", int(time.time()))
+        try:
+            self.event_queue.put_nowait(event)
+        except asyncio.QueueFull:
+            pass
+        cb = event.get("callback_url") or (
+            self.shops[event["shop_id"]].callback_url if event.get("shop_id") in self.shops else ""
+        )
+        if not cb:
+            return
+        if not cb.startswith("https://") and not (cb.startswith("http://") and os.environ.get("LIVE_ALLOW_HTTP_CALLBACK") == "1"):
+            logger.warning("callback_url must be https: %s", cb[:80])
+            return
+        headers = {"Content-Type": "application/json"}
+        cb_token = self.shops[event["shop_id"]].callback_token if event.get("shop_id") in self.shops else ""
+        if cb_token:
+            headers["X-Orchestrator-Token"] = cb_token
+        elif CALLBACK_TOKEN:
+            headers["X-Orchestrator-Token"] = CALLBACK_TOKEN
+        body = {k: v for k, v in event.items() if k != "callback_url"}
+        try:
+            async with self.client.post(cb, json=body, headers=headers,
+                                        timeout=ClientTimeout(total=8)) as resp:
+                if resp.status >= 400:
+                    logger.warning("callback http=%d shop=%s", resp.status, event.get("shop_id"))
+        except Exception as exc:
+            logger.warning("callback failed shop=%s: %s", event.get("shop_id"), exc)
+
+    async def watch_shop(self, shop_id: str):
+        """订阅 8010 的 SSE，标准化为编排事件并回传（断线自动重连）。"""
+        while shop_id in self.shops:
+            st = self.shops[shop_id]
+            try:
+                async with self.client.get(
+                    f"{INTERNAL_BASE}/sse?sessionid={shop_id}",
+                    headers={"X-Gateway-Token": TOKEN},
+                    timeout=ClientTimeout(total=0),
+                ) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError(f"sse status {resp.status}")
+                    async for line in resp.content:
+                        text = line.decode("utf-8", errors="replace").strip()
+                        if not text.startswith("data: "):
+                            continue
+                        try:
+                            payload = json.loads(text[6:])
+                        except Exception:
+                            continue
+                        if not isinstance(payload, dict):
+                            continue
+                        rid = str(payload.get("request_id") or "")
+                        ev = {
+                            "event": "action" if "product_action" in payload or str(payload.get("status", "")).startswith("action_") else "status",
+                            "shop_id": shop_id,
+                            "run_id": st.rid_run.get(rid, st.run_id),
+                            "sku_id": st.current_sku,
+                            "callback_url": st.callback_url,
+                        }
+                        # 将引擎原始事件字段展平到顶层，便于编排端直接读 status/request_id
+                        for k, v in payload.items():
+                            if k not in ev:
+                                ev[k] = v
+                        ev["payload"] = payload
+                        await self._emit(ev)
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                logger.warning("[%s] SSE 断开，2s 后重连: %s", shop_id, exc)
+                await asyncio.sleep(2)
+
+    async def heartbeat(self):
+        while True:
+            await asyncio.sleep(10)
+            if not self.shops:
+                continue
+            relay_up = {}
+            try:
+                _, data = await self._internal("GET", f"{RELAY_CONTROL}/health")
+                relay_up = data.get("shops", {})
+            except Exception:
+                pass
+            sessions = {}
+            try:
+                _, data = await self._internal("GET", f"{INTERNAL_BASE}/api/admin/sessions")
+                sessions = {s["sessionid"]: s for s in data.get("data", {}).get("sessions", [])}
+            except Exception:
+                pass
+            for sid, st in self.shops.items():
+                await self._emit({
+                    "event": "heartbeat", "shop_id": sid, "run_id": st.run_id,
+                    "speaking": bool(sessions.get(sid, {}).get("speaking")),
+                    "relay_up": bool(relay_up.get(sid, {}).get("relay_up")),
+                    "callback_url": st.callback_url,
+                })
+
+    # ── 接口处理 ───────────────────────────────────────────────────────────
+
+    async def check_auth(self, request):
+        if request.remote not in ("127.0.0.1", "::1"):
+            return err("forbidden: loopback only", 403)
+        if request.headers.get("X-Gateway-Token") != TOKEN:
+            return err("forbidden: invalid token", 403)
+        return None
+
+    async def health(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        return ok({"ok": True, "shops": list(self.shops), "ts": int(time.time())})
+
+    async def shops_api(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                return err("invalid body")
+            action = body.get("action")
+            sid = str(body.get("shop_id", ""))
+            if action == "list":
+                return ok({k: {"avatar": v.avatar, "refaudio": v.refaudio,
+                               "run_id": v.run_id, "current_sku": v.current_sku}
+                           for k, v in self.shops.items()})
+            if not SHOP_ID_RE.fullmatch(sid):
+                return err("invalid shop_id")
+
+            if action == "start":
+                params = {}
+                for key in ("avatar", "refaudio", "action_pack"):
+                    if key in body and body[key] is not None:
+                        params[key] = body[key]
+                push_url = body.get("push_url") or PUSH_URL_TPL.replace("{shop_id}", sid)
+                code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
+                    "action": "start", "shop_id": sid, "params": params, "push_url": push_url,
+                })
+                if code != 200 or res.get("code") != 0:
+                    return err(f"start failed: {res}", 502)
+                st = ShopState(
+                    shop_id=sid, avatar=str(params.get("avatar") or ""),
+                    refaudio=str(params.get("refaudio") or ""),
+                    action_pack=params.get("action_pack"),
+                    run_id=str(body.get("run_id") or ""),
+                    callback_url=str(body.get("callback_url") or ""),
+                    callback_token=str(body.get("callback_token") or ""),
+                    started_at=time.time(),
+                )
+                self.shops[sid] = st
+                if sid not in self.watchers or self.watchers[sid].done():
+                    self.watchers[sid] = asyncio.create_task(self.watch_shop(sid))
+                sc = body.get("stream_config")
+                if isinstance(sc, dict):
+                    r = await self._stream_config(sid, sc)
+                    if r:
+                        return r
+                return ok({"shop_id": sid, "status": "started", "push_url": push_url})
+
+            if action == "stop":
+                if sid not in self.shops:
+                    return err("unknown shop", 404)
+                await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {"action": "stop", "shop_id": sid})
+                await self._internal("POST", f"{RELAY_CONTROL}/stop", {"shop_id": sid})
+                self.shops.pop(sid, None)
+                t = self.watchers.pop(sid, None)
+                if t:
+                    t.cancel()
+                return ok({"shop_id": sid, "status": "stopped"})
+
+            if action == "update":
+                st = self.shops.get(sid)
+                if st is None:
+                    return err("unknown shop", 404)
+                need_rebuild = False
+                params = {}
+                if "avatar" in body and body["avatar"] != st.avatar:
+                    params["avatar"] = body["avatar"]
+                    st.avatar = str(body["avatar"])
+                    need_rebuild = True
+                if "refaudio" in body and body["refaudio"] != st.refaudio:
+                    params["refaudio"] = body["refaudio"]
+                    st.refaudio = str(body["refaudio"])
+                if "action_pack" in body and body["action_pack"] != st.action_pack:
+                    params["action_pack"] = body["action_pack"]
+                    st.action_pack = body["action_pack"]
+                    need_rebuild = True
+                if "callback_url" in body:
+                    st.callback_url = str(body["callback_url"] or "")
+                if "callback_token" in body:
+                    st.callback_token = str(body["callback_token"] or "")
+                if "run_id" in body:
+                    st.run_id = str(body["run_id"] or "")
+                if need_rebuild:
+                    full_params = {k: v for k, v in {
+                        "avatar": st.avatar, "refaudio": st.refaudio, "action_pack": st.action_pack,
+                    }.items() if v is not None}
+                    await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {"action": "stop", "shop_id": sid})
+                    code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
+                        "action": "start", "shop_id": sid, "params": full_params,
+                    })
+                    if code != 200 or res.get("code") != 0:
+                        return err(f"rebuild failed: {res}", 502)
+                    t = self.watchers.pop(sid, None)
+                    if t:
+                        t.cancel()
+                    self.watchers[sid] = asyncio.create_task(self.watch_shop(sid))
+                elif params:
+                    code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
+                        "action": "update", "shop_id": sid, "params": params,
+                    })
+                    if code != 200 or res.get("code") != 0:
+                        return err(f"update failed: {res}", 502)
+                sc = body.get("stream_config")
+                if isinstance(sc, dict):
+                    r = await self._stream_config(sid, sc)
+                    if r:
+                        return r
+                return ok({"shop_id": sid, "status": "updated", "avatar": st.avatar, "refaudio": st.refaudio})
+
+            return err("invalid action")
+        except Exception as exc:
+            logger.exception("shops endpoint error")
+            return err(str(exc), 500)
+
+    async def _stream_config(self, sid: str, sc: dict):
+        required = ("session_id", "allow_status", "credential")
+        for key in required:
+            if key not in sc:
+                return err(f"stream_config missing {key}")
+        if not isinstance(sc["allow_status"], list) or not all(type(x) is int for x in sc["allow_status"]):
+            return err("invalid allow_status")
+        # 与 relay 使用同一套校验，编排端可立即知道凭据是否可用（错误消息不含 key）
+        try:
+            from server.shopee_relay import parse_destination
+            parse_destination(
+                sc["credential"], session_id=sc["session_id"],
+                allowed_statuses=sc["allow_status"],
+                allow_production=bool(sc.get("allow_production", False)),
+                domain_id=sc.get("domain_id"),
+            )
+        except Exception as exc:
+            return err(f"invalid credential: {exc}", 400)
+        payload = {"shop_id": sid, "session_id": sc["session_id"],
+                   "allow_status": sc["allow_status"], "domain_id": sc.get("domain_id"),
+                   "allow_production": bool(sc.get("allow_production", False)),
+                   "credential": sc["credential"]}
+        code, res = await self._internal("POST", f"{RELAY_CONTROL}/credentials", payload)
+        if code != 200 or not res.get("ok"):
+            return err(f"stream_config rejected: {res}", 400)
+        return None
+
+    async def command(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        try:
+            body = await request.json()
+            sid = str(body.get("shop_id", ""))
+            st = self.shops.get(sid)
+            if st is None:
+                return err("unknown shop", 404)
+            cmd = body.get("cmd")
+            rid = str(body.get("request_id") or "")
+            run_id = str(body.get("run_id") or st.run_id)
+            if not REQ_ID_RE.fullmatch(rid):
+                return err("invalid request_id")
+            if not st.remember(rid, run_id):
+                return ok({"duplicate": True, "request_id": rid})
+
+            if cmd == "speak":
+                text = body.get("text", "")
+                if not isinstance(text, str) or not 1 <= len(text) <= 1000:
+                    return err("invalid text")
+                sku = body.get("sku_id")
+                if sku is not None:
+                    if not isinstance(sku, str) or not ASSET_ID_RE.fullmatch(sku):
+                        return err("invalid sku_id")
+                    st.current_sku = sku
+                payload = {"sessionid": sid, "text": text, "type": "echo",
+                           "request_id": rid, "interrupt": bool(body.get("interrupt", False))}
+                if isinstance(body.get("tts"), dict):
+                    payload["tts"] = body["tts"]
+                code, res = await self._internal("POST", f"{INTERNAL_BASE}/human", payload)
+                if code != 200 or res.get("code") != 0:
+                    return err(f"speak failed: {res}", 502)
+                return ok({"accepted": True, "request_id": rid})
+
+            if cmd == "action":
+                action = body.get("action")
+                if action not in ("lift", "lower"):
+                    return err("invalid action")
+                sku = body.get("sku_id")
+                if sku is not None and st.current_sku and sku != st.current_sku:
+                    await self._emit({
+                        "event": "action", "status": "action_error", "shop_id": sid,
+                        "run_id": run_id, "sku_id": sku, "request_id": rid,
+                        "reason": "sku_mismatch", "callback_url": st.callback_url,
+                    })
+                    return err("sku mismatch: action product must match current speak", 409)
+                payload = {"sessionid": sid, "type": "product_action",
+                           "product_action": action, "request_id": rid}
+                code, res = await self._internal("POST", f"{INTERNAL_BASE}/human", payload)
+                if code != 200 or res.get("code") != 0:
+                    return err(f"action failed: {res}", 502)
+                return ok({"accepted": True, "request_id": rid})
+
+            if cmd == "interrupt":
+                code, res = await self._internal("POST", f"{INTERNAL_BASE}/interrupt_talk", {"sessionid": sid})
+                if code != 200 or res.get("code") != 0:
+                    return err(f"interrupt failed: {res}", 502)
+                return ok({"accepted": True, "request_id": rid})
+
+            return err("invalid cmd")
+        except Exception as exc:
+            logger.exception("command endpoint error")
+            return err(str(exc), 500)
+
+    async def assets(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        try:
+            from server.asset_sync import sync_asset
+            body = await request.json()
+            info = await asyncio.get_event_loop().run_in_executor(
+                None, sync_asset,
+                str(body.get("asset_id", "")), str(body.get("url", "")),
+                str(body.get("sha256", "")), str(body.get("kind", "avatar")),
+            )
+            return ok(info)
+        except Exception as exc:
+            return err(str(exc), 400)
+
+    async def events_api(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        sid = request.query.get("shop_id", "")
+        resp = web.StreamResponse(headers={
+            "Content-Type": "text/event-stream", "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        })
+        await resp.prepare(request)
+        queue = asyncio.Queue(maxsize=1000)
+        # 独立订阅，避免多个 SSE 消费彼此的事件
+        async def relay_loop():
+            while True:
+                ev = await self.event_queue.get()
+                if sid and ev.get("shop_id") != sid:
+                    continue
+                clean = {k: v for k, v in ev.items() if k != "callback_url"}
+                try:
+                    queue.put_nowait(clean)
+                except asyncio.QueueFull:
+                    pass
+        task = asyncio.create_task(relay_loop())
+        try:
+            await resp.write(b"event: ready\ndata: {}\n\n")
+            while True:
+                try:
+                    ev = await asyncio.wait_for(queue.get(), timeout=15)
+                    await resp.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8"))
+                except asyncio.TimeoutError:
+                    await resp.write(b": keepalive\n\n")
+        except (asyncio.CancelledError, ConnectionResetError):
+            pass
+        finally:
+            task.cancel()
+        return resp
+
+
+def create_app():
+    gw = Gateway()
+    app = web.Application(client_max_size=MAX_BODY)
+    app.on_startup.append(gw.startup)
+    app.on_cleanup.append(gw.cleanup)
+    app.router.add_get("/health", gw.health)
+    app.router.add_post("/v1/shops", gw.shops_api)
+    app.router.add_post("/v1/command", gw.command)
+    app.router.add_post("/v1/assets", gw.assets)
+    app.router.add_get("/v1/events", gw.events_api)
+
+    async def _start_heartbeat(_app):
+        asyncio.create_task(gw.heartbeat())
+
+    app.on_startup.append(_start_heartbeat)
+    return app, gw
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("LIVE_GATEWAY_PORT", "8020"))
+    app, _gw = create_app()
+    web.run_app(app, host="127.0.0.1", port=port, access_log=None)

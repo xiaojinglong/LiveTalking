@@ -30,11 +30,13 @@ import argparse
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 logger = logging.getLogger("multi_relay_daemon")
@@ -60,6 +62,20 @@ class ShopRelayWorker:
         if len(raw) > MAX_JSON:
             raise ValueError("凭据超过大小限制")
         self.memory_cred = raw
+        # 立即终止当前子进程，worker 主循环会用新凭据重连（无需等待退避）。
+        self._stop_child()
+
+    def apply_config(self, cfg: dict) -> None:
+        """热更新单店运行参数（session_id / domain_id / allow_status 等）并触发重连。"""
+        old = self.cfg
+        self.cfg = dict(cfg)
+        self.source = cfg.get("source") or self.args.source_template.replace("{shop_id}", self.shop_id)
+        if any(old.get(k) != cfg.get(k) for k in ("session_id", "allow_status", "domain_id", "allow_production")):
+            self._stop_child()
+
+    @property
+    def relay_up(self) -> bool:
+        return self.child is not None and self.child.poll() is None
 
     def _read_credential(self) -> bytes:
         if self.memory_cred is not None:
@@ -169,7 +185,18 @@ class MultiRelayDaemon:
     def __init__(self, args):
         self.args = args
         self.workers: dict[str, ShopRelayWorker] = {}
+        self.disabled: set[str] = set()
+        self._control_srv = None
+        self._control_thread = None
+        if args.control_port:
+            self._start_control()
         self.reload()
+
+    def _make_worker(self, shop_id: str, cfg: dict) -> ShopRelayWorker:
+        w = ShopRelayWorker(shop_id, cfg, self.args)
+        self.workers[shop_id] = w
+        w.thread.start()
+        return w
 
     def reload(self) -> None:
         """热加载店铺配置：新增启动、删除停止、变更重建（不重启守护进程）。"""
@@ -183,8 +210,10 @@ class MultiRelayDaemon:
             for key in ("session_id", "allow_status", "cred_file"):
                 if key not in item:
                     raise ValueError(f"店铺 {shop_id} 缺少 {key}")
-        wanted = {str(k): v for k, v in cfg.items()}
+        wanted = {str(k): v for k, v in cfg.items() if k not in self.disabled}
         for shop_id in list(self.workers):
+            if self.workers[shop_id].cfg.get("memory_only"):
+                continue  # 编排内存下发的店铺不受本地配置文件热加载影响
             if shop_id not in wanted or wanted[shop_id] != self.workers[shop_id].cfg:
                 w = self.workers.pop(shop_id)
                 logger.info("[%s] 配置变更或店铺移除，停止旧 relay", shop_id)
@@ -193,15 +222,96 @@ class MultiRelayDaemon:
                 w.thread.join(timeout=10)
         for shop_id, item in wanted.items():
             if shop_id not in self.workers:
-                w = ShopRelayWorker(shop_id, item, self.args)
-                self.workers[shop_id] = w
-                w.thread.start()
+                w = self._make_worker(shop_id, item)
                 logger.info("[%s] 热加载新店铺 relay（源 %s）", shop_id, w.source)
 
     def set_credential(self, shop_id: str, raw: bytes) -> None:
         if shop_id not in self.workers:
             raise KeyError(f"未知店铺: {shop_id}")
         self.workers[shop_id].set_credential(raw)
+
+    def update_shop(self, shop_id: str, cfg: dict, credential: dict | None = None) -> None:
+        """编排下发：更新单店参数与内存凭据，凭据不落盘。"""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", shop_id):
+            raise ValueError("invalid shop_id")
+        self.disabled.discard(shop_id)
+        base = {"session_id": cfg["session_id"], "allow_status": cfg["allow_status"],
+                "domain_id": cfg.get("domain_id"), "allow_production": bool(cfg.get("allow_production", False)),
+                "memory_only": True}
+        raw = json.dumps(credential, ensure_ascii=False).encode("utf-8") if credential is not None else None
+        if raw is not None and len(raw) > MAX_JSON:
+            raise ValueError("凭据超过大小限制")
+        if shop_id in self.workers:
+            self.workers[shop_id].apply_config(base)
+        else:
+            self._make_worker(shop_id, base)
+        if raw is not None:
+            self.workers[shop_id].set_credential(raw)
+        logger.info("[%s] 编排下发 stream_config 已生效（凭据仅内存持有）", shop_id)
+
+    def stop_shop(self, shop_id: str) -> None:
+        self.disabled.add(shop_id)
+        w = self.workers.pop(shop_id, None)
+        if w is not None:
+            w._stop.set()
+            w._stop_child()
+            w.thread.join(timeout=10)
+        logger.info("[%s] 编排停止推流", shop_id)
+
+    def status(self) -> dict:
+        return {sid: {"relay_up": w.relay_up, "session_id": w.cfg.get("session_id"),
+                      "source": w.source} for sid, w in self.workers.items()}
+
+    def _start_control(self) -> None:
+        token = os.environ.get("LIVE_GATEWAY_TOKEN", "")
+        if not token:
+            raise RuntimeError("启用 --control-port 必须设置 LIVE_GATEWAY_TOKEN")
+        daemon = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):
+                pass
+
+            def _reply(self, code, obj):
+                data = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if self.path != "/health" or self.headers.get("X-Gateway-Token") != token:
+                    return self._reply(403, {"error": "forbidden"})
+                return self._reply(200, {"shops": daemon.status()})
+
+            def do_POST(self):
+                if self.headers.get("X-Gateway-Token") != token:
+                    return self._reply(403, {"error": "forbidden"})
+                try:
+                    n = int(self.headers.get("Content-Length", "0"))
+                    if n <= 0 or n > MAX_JSON:
+                        return self._reply(400, {"error": "invalid body size"})
+                    body = json.loads(self.rfile.read(n))
+                    if self.path == "/credentials":
+                        sid = str(body["shop_id"])
+                        cfg = {k: body[k] for k in ("session_id", "allow_status", "domain_id", "allow_production") if k in body}
+                        daemon.update_shop(sid, cfg, body.get("credential"))
+                        return self._reply(200, {"ok": True, "shop_id": sid})
+                    if self.path == "/stop":
+                        sid = str(body["shop_id"])
+                        daemon.stop_shop(sid)
+                        return self._reply(200, {"ok": True, "shop_id": sid})
+                    return self._reply(404, {"error": "not found"})
+                except Exception as exc:
+                    return self._reply(400, {"error": str(exc)})
+
+        self._control_srv = ThreadingHTTPServer(("127.0.0.1", self.args.control_port), Handler)
+        self._control_thread = threading.Thread(target=self._control_srv.serve_forever, daemon=True)
+        self._control_thread.start()
+        logger.info("relay 控制接口已监听 127.0.0.1:%d", self.args.control_port)
 
     def start(self) -> None:
         for w in self.workers.values():
@@ -216,6 +326,9 @@ class MultiRelayDaemon:
             w._stop_child()
         for w in self.workers.values():
             w.thread.join(timeout=10)
+        if self._control_srv is not None:
+            self._control_srv.shutdown()
+            self._control_srv.server_close()
         logger.info("多店推流守护已停止")
 
 
@@ -226,6 +339,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--python", default=sys.executable)
     p.add_argument("--min-backoff", type=float, default=2.0)
     p.add_argument("--max-backoff", type=float, default=30.0)
+    p.add_argument("--control-port", type=int, default=0,
+                   help="本机控制端口（0=关闭）；启用需 LIVE_GATEWAY_TOKEN")
     return p
 
 

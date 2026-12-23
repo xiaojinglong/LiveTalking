@@ -319,6 +319,17 @@ async def shop_control(request):
             push_url = tpl.replace('{shop_id}', shop_id)
             await rtc_manager.handle_rtcpush(push_url, shop_id, params=params)
             return json_ok(data={'shop_id': shop_id, 'status': 'started', 'push_url': push_url})
+        if action == 'update':
+            avatar_session = session_manager.get_session(shop_id)
+            if avatar_session is None:
+                return json_error('session not found')
+            extra = body.get('params')
+            if isinstance(extra, dict) and 'refaudio' in extra:
+                if not isinstance(extra['refaudio'], str) or not 1 <= len(extra['refaudio']) <= 80:
+                    return json_error('invalid refaudio')
+                avatar_session.opt.REF_FILE = extra['refaudio']
+            return json_ok(data={'shop_id': shop_id, 'status': 'updated',
+                                 'REF_FILE': getattr(avatar_session.opt, 'REF_FILE', '')})
         if action == 'stop':
             await rtc_manager.stop_push(shop_id)
             return json_ok(data={'shop_id': shop_id, 'status': 'stopped'})
