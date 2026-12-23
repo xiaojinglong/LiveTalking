@@ -487,13 +487,14 @@ class Gateway:
             if request.content_type.startswith("multipart/"):
                 form = await request.post()
                 for k in ("asset_id", "kind", "url", "sha256", "base_avatar",
-                          "img_size", "sample_step", "contact_step"):
+                          "img_size", "sample_step", "contact_step",
+                          "fps", "target_size", "trim_seconds"):
                     if k in form:
                         params[k] = str(form[k]).strip()
                 if "pads" in form:
                     raw = str(form["pads"]).strip()
                     params["pads"] = json.loads(raw) if raw.startswith("[") else raw
-                for k in ("allow_missing_face", "nosmooth"):
+                for k in ("allow_missing_face", "nosmooth", "strict"):
                     if k in form:
                         params[k] = self._bool(form[k])
                 is_voice = str(params.get("kind") or "").lower() == "voice"

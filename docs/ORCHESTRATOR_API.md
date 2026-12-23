@@ -146,16 +146,54 @@ curl -s -H "X-Gateway-Token: <TOKEN>" \
 # 或 GET /v1/assets/jobs/build_xxxx，list 用 {"action":"list","limit":20}
 ```
 
-`status` 为 `queued` / `running` / `done` / `failed`，`done` 时 `result` 含 `frames`、`width`、`height`、`missing_face_frames`、`contact_sheet_url`、`contact_step`。生成任务**串行执行**，避免人脸检测抢占直播 GPU；上传/下载视频 ≤ 300MB、最多 2000 帧，临时文件用完即删。
+`status` 为 `queued` / `running` / `done` / `failed`，`done` 时 `result` 含 `frames`、`width`、`height`、`fps`、`source_fps`、`target_size`、`missing_face_frames`、`quality`、`warnings`、`contact_sheet_url`、`contact_step`。生成任务**串行执行**，避免人脸检测抢占直播 GPU；上传/下载视频 ≤ 300MB、最多 2000 帧，临时文件用完即删。
+
+**可选归一化与质检参数**（专为 AI 生成视频/不同来源素材准备，录制视频不传也兼容）：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `fps` | `25` | 目标帧率；按时间重采样，源 24/30/60fps 自动对齐到 25fps（24→25 会少量补帧，30/60→25 会丢多余帧） |
+| `target_size` | 自动 | 目标尺寸 `"544x960"` 或 `[544,960]`（等比缩放+居中裁剪）。**传了 `base_avatar` 而未传时自动继承主形象尺寸**，AI 生成的 720×1280 / 1080×1920 动作视频无需手工缩放 |
+| `trim_seconds` | `0` | 只取前 N 秒（按目标帧率截断）；AI 生成了 10 秒 idle 时传 `5` 直接截成 125 帧 |
+| `strict` | `false` | `true` 时若 `warnings` 非空直接任务失败（适合编排端自动回炉重生成）；默认只回传警告 |
+
+**质检字段 `quality` / `warnings`**（`result` 与 `manifest.json` 内都有）：`face_width_ratio_mean/min`（脸宽占画面比，均值 < 16% 或个别帧 < 10% 告警）、`frame_diff_mean/p95`（帧间差异，idle 视频 >0.02 或 p95>0.06 告警「不够静止」）、`brightness_jump_mean/p95`（相邻帧亮度跳变，均值 >0.008 或 p95>0.025 告警「亮度闪烁」）、`face_box_jitter_mean`（人脸框抖动）、`face_drift_mean`（上半脸外观漂移，>0.15 告警「人物/身份漂移」）。时长也会检查：avatar 建议 3~8 秒、action_pack 建议 8~35 秒。
 
 **质量校验与动作帧号标定**：
-- 默认要求**每一帧都能检测到正脸**，失败即任务 `failed` 并返回失败帧号列表（重录即可）；若确需放过，传 `allow_missing_face: true`，但缺失帧口型会失真。
-- `img_size` 为人脸裁切边长，默认 `256`（与当前线上形象包一致，也是 `genavatar.py` 的 `--img_size`）；动作包必须与主形象包的 `img_size` 相同。动作包传 `base_avatar: "<主形象 asset_id>"` 时，执行端会强制校验全图与人脸裁切尺寸都与主形象一致，避免 `start` 时加载失败。
+- 默认要求**每一帧都能检测到正脸**，失败即任务 `failed` 并返回失败帧号列表（`face detection failed on N frames, first=[...]`，重录或重生成即可）；若确需放过，传 `allow_missing_face: true`，但缺失帧口型会失真。
+- `img_size` 为人脸裁切边长，默认 `256`（与当前线上形象包一致，也是 `genavatar.py` 的 `--img_size`）；动作包必须与主形象包的 `img_size` 相同。动作包传 `base_avatar: "<主形象 asset_id>"` 时，执行端会把全图等比裁切到主形象尺寸，并强制校验全图与人脸裁切尺寸一致，避免 `start` 时加载失败。
 - 生成后取 `GET /v1/assets/contact/{asset_id}`（带 token）得到带 `#帧号` 的抽帧联系表，据此数出 `bounds = [start, hold_start, hold_end, end]` 与 `lower_start`，再在 `POST /v1/shops` 中连同 `action_pack.avatar` 一起下发。需要更密的帧号可调 `contact_step`。
 
 **录制要求**（与 `AVATAR_VIDEO_SPEC.md` 一致）：
 - `kind=avatar`：竖屏、与主形象一致的分辨率（当前线上为 **544×960**，拍摄规范目标 720×1280；只要同店的形象包与动作包尺寸一致即可）、25fps、3~6 秒 MP4(H.264)，半身正脸、脸宽 ≥ 1/4 画面、全程静止、纯色背景均匀光。
 - `kind=action_pack`：**同一主播/机位/服装/灯光/分辨率**，连续录「空手待机 → 拿起商品 → 持握展示 → 放回桌面 → 回到待机」约 20~25 秒，手与商品全程不挡脸。
+
+#### 2.6.1 用 AI 生成视频充当源素材（文生视频 / 图生视频）
+
+**结论：可以**。AI 生成的 MP4 与实拍走完全相同的 `/v1/assets/build`，执行端会按 `fps=25`、`target_size`（动作包默认继承主形象）自动归一化并做质检。但 AI 视频有几类**会直接导致失败或效果变差**的问题，编排端生成时必须约束：
+
+| 硬约束（否则直接 `failed` 或告警） | 说明 |
+|---|---|
+| **每一帧都要有完整可见的正脸** | 手、商品、字幕、贴纸遮住脸，或人物转头/低头，都会让该帧人脸检测失败并按帧号报错；AI 生成拿放动作时最容易在「拿起瞬间」挡脸 |
+| **脸要够大、正对镜头** | 均值脸宽 < 16% 告警，< 10% 单帧告警；生成时用半身近景，不要全身/远景 |
+| **固定机位、无运镜、无切镜** | 镜头推拉/切镜头会产生帧间跳变，质检 `frame_diff`/`face_box_jitter` 告警，直播中表现为口型和画面抽搐 |
+| **人物/服装/背景/光线稳定** | 身份或亮度漂移会触发 `face_drift`/`brightness_jump` 告警；同一店铺的形象包和动作包必须是**同一角色设定、同一服装、同一机位构图**（同一张角色参考图 + 同一场景描述），否则动作切换会跳变 |
+| **视频里不要出现字幕/水印/画中画/多人物** | 会被当成人脸或污染 `face_imgs`；商品要保持一致（拿起的必须是所讲 SKU 的真实外观，不能 AI 自由发挥变形） |
+| **格式** | MP4(H.264)、竖屏 9:16 最佳（横屏会被居中裁剪丢两侧）、5~15 秒，分辨率 544×960~1080×1920 均可（自动归一化）；音频轨无所谓，会被忽略 |
+
+**建议的 AI 生成方式**：用「角色图 + 场景/动作提示词」的图生视频（首帧参考图固定角色与背景），并锁定 seed；`kind=avatar` 录 5 秒站立待机，`kind=action_pack` 录 15 秒固定时间轴动作。
+
+- **avatar 提示词模板**（5 秒）：`<角色描述>，半身近景，正面看向镜头，站在<纯色背景>前，全程静止不动，嘴唇自然闭合，双手自然垂放，固定机位，无运镜，无字幕，竖屏 9:16，真实摄影质感`
+- **action_pack 提示词模板**（15 秒，严格按时间轴，便于用固定公式标 bounds）：`同一角色，同一服装，同一纯色背景，固定机位。0-2 秒空手站立待机；2-3.5 秒伸手拿起桌上的<商品名>；3.5-10 秒持握商品在胸前展示、手不遮挡脸部；10-11.5 秒把商品放回桌面；11.5-15 秒收回手回到空手待机。全片正脸清晰可见，无镜头切换，无字幕，竖屏 9:16`
+- 若 AI 模型支持精确秒数控制且输出了 15 秒：归一化后 25fps 共 375 帧，可直接下发 `bounds:[50,88,250,288]`、`lower_start:250`（对应时间点 2.0s / 3.5s / 10.0s / 11.5s，帧号 = 秒数 × 25）。AI 时间控制不精确时，仍以 `/v1/assets/contact/{asset_id}` 联系表核对后再填或微调。
+- 建议编排端上传时带 `strict:true`：AI 生成不合格直接 `failed` 并回传具体原因（如 `brightness flicker detected`、`face missing on N frames`），由其自动重试/换 seed，而不是把坏素材塞进直播。
+- **能力边界**：执行端只负责把视频变成可用素材，不负责判断「商品外观是否与 SKU 一致」；AI 生成拿放动作时商品形变是常见问题，需编排端用首帧/尾帧参考图或人工抽检把关（可用联系表抽检）。另外 AI 生成的 idle 每帧也可能有细微抖动，`quality` 指标会记录，threshold 只是启发式提示，不能替代抽检。
+
+云端实测（4090，`/v1/assets/build` 走网关 multipart）：
+- 1080×1920@30fps 5 秒 idle → 传 `target_size=544x960, trim_seconds=5` → 32 秒完成，输出 125 帧 @25fps、544×960，`load_avatar` 通过，`warnings:[]`。
+- 720×1280@30fps 15 秒动作 → 传 `base_avatar` 自动归一化 → 46 秒完成，输出 375 帧 @25fps、544×960，与主形象全图/人脸 shape 完全一致，`load_avatar` 通过。
+- 遮脸 0.4 秒样本 → 10 秒即失败并报 `face detection failed on 11 frames, first=[50..60]`。
+- 亮度闪烁样本 → 非严格模式完成并回传 2 条 `warnings`；`strict=true` 直接失败并列明原因。
 
 ### 2.7 声音素材生成（上传录音 → 复刻成可复用音色）
 

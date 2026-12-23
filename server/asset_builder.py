@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import pickle
 import re
@@ -45,6 +46,7 @@ MAX_FRAMES = int(os.environ.get("LIVE_ASSET_MAX_FRAMES", "2000"))
 MAX_QUEUE = int(os.environ.get("LIVE_ASSET_BUILD_QUEUE", "20"))
 BUILD_DEVICE = os.environ.get("LIVE_ASSET_BUILD_DEVICE", "")
 DEFAULT_IMG_SIZE = int(os.environ.get("LIVE_ASSET_IMG_SIZE", "256"))
+DEFAULT_FPS = float(os.environ.get("LIVE_ASSET_FPS", "25"))
 DEFAULT_PADS = (0, 10, 0, 0)
 VOICE_ROOT = Path(os.environ.get("LIVE_VOICE_DIR", "./data/cache/voices")).resolve()
 VOICE_SERVICE = os.environ.get("LIVE_VOICE_SERVICE", "http://127.0.0.1:8021").rstrip("/")
@@ -154,6 +156,152 @@ def _base_shape(base_avatar: str):
     raise ValueError(f"base_avatar not found: {base_avatar}")
 
 
+def _parse_target_size(value):
+    """解析 target_size：'544x960' / [544,960]；None/'source'/'keep' 表示保持原尺寸。"""
+    if value in (None, "", "source", "keep", "none", "None"):
+        return None
+    if isinstance(value, (list, tuple)):
+        if len(value) != 2:
+            raise ValueError("target_size list must be [width, height]")
+        w, h = int(value[0]), int(value[1])
+    else:
+        m = re.fullmatch(r"\s*(\d{3,4})\s*[xX×,]\s*(\d{3,4})\s*", str(value))
+        if not m:
+            raise ValueError("target_size must look like 544x960")
+        w, h = int(m.group(1)), int(m.group(2))
+    if not (240 <= w <= 2160 and 240 <= h <= 3840):
+        raise ValueError("target_size out of range [240..2160]x[240..3840]")
+    return w, h
+
+
+def _fit_frame(frame, size):
+    """等比缩放并居中裁剪到目标尺寸（cover 模式），让不同来源视频尺寸严格一致。"""
+    tw, th = size
+    h, w = frame.shape[:2]
+    if (w, h) == (tw, th):
+        return frame
+    scale = max(tw / float(w), th / float(h))
+    nw = max(tw, int(round(w * scale)))
+    nh = max(th, int(round(h * scale)))
+    interp = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
+    resized = cv2.resize(frame, (nw, nh), interpolation=interp)
+    x0, y0 = (nw - tw) // 2, (nh - th) // 2
+    return np.ascontiguousarray(resized[y0:y0 + th, x0:x0 + tw])
+
+
+def _quality_metrics(frames, predictions, fps: float, kind: str):
+    """对处理后的帧序列做人脸/稳定性质检，返回 (metrics, warnings)。
+
+    针对 AI 生成视频常见的几类问题：脸太小、镜头/人物漂移、亮度闪烁、
+    身份外观漂移、帧间跳变。指标只做诊断与提示；strict=true 时才据此拒绝。
+    """
+    n = len(frames)
+    h, w = frames[0].shape[:2]
+    rects = []
+    for idx, r in enumerate(predictions):
+        if r is None:
+            continue
+        bw = max(1.0, float(r[2]) - float(r[0]))
+        bh = max(1.0, float(r[3]) - float(r[1]))
+        rects.append((idx, float(r[0]) + bw / 2.0, float(r[1]) + bh / 2.0, bw, bh))
+    widths = [bw / w for _, _cx, _cy, bw, _bh in rects]
+    heights = [bh / h for _, _cx, _cy, _bw, bh in rects]
+    jitter = []
+    size_jitter = []
+    for a, b in zip(rects, rects[1:]):
+        jitter.append(math.hypot((b[1] - a[1]) / w, (b[2] - a[2]) / h))
+        size_jitter.append(abs(b[3] - a[3]) / w)
+
+    diffs = []
+    means = []
+    id_diffs = []
+    prev_small = None
+    face_ref = None
+    for idx, frame in enumerate(frames):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        means.append(float(gray.mean()) / 255.0)
+        small = cv2.resize(gray, (64, max(1, int(round(64 * h / w)))),
+                           interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+        if prev_small is not None:
+            diffs.append(float(np.mean(np.abs(small - prev_small))))
+        prev_small = small
+        r = predictions[idx]
+        if r is None:
+            continue
+        y1, y2 = max(0, int(r[1])), min(h, int(r[3]))
+        x1, x2 = max(0, int(r[0])), min(w, int(r[2]))
+        if y2 - y1 < 8 or x2 - x1 < 8:
+            continue
+        # 只取上半脸做身份稳定性判断，避免嘴部开合干扰
+        upper = frame[y1:y1 + max(1, (y2 - y1) // 2), x1:x2]
+        fs = cv2.resize(cv2.cvtColor(upper, cv2.COLOR_BGR2GRAY), (32, 32),
+                        interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+        if face_ref is None:
+            face_ref = fs
+        else:
+            id_diffs.append(float(np.mean(np.abs(fs - face_ref))))
+
+    def _mean(xs):
+        return round(float(np.mean(xs)), 4) if xs else 0.0
+
+    b_jumps = [abs(b - a) for a, b in zip(means, means[1:])]
+    sec = (n / float(fps)) if fps and fps > 0 else 0.0
+    metrics = {
+        "frames": n, "width": w, "height": h, "fps": round(float(fps or 0), 3),
+        "duration_sec": round(sec, 2),
+        "face_found_frames": len(rects),
+        "face_width_ratio_mean": _mean(widths),
+        "face_width_ratio_min": round(float(np.min(widths)), 4) if widths else 0.0,
+        "face_height_ratio_mean": _mean(heights),
+        "face_box_jitter_mean": _mean(jitter),
+        "face_size_jitter_mean": _mean(size_jitter),
+        "frame_diff_mean": _mean(diffs),
+        "frame_diff_p95": round(float(np.percentile(diffs, 95)), 4) if diffs else 0.0,
+        "brightness_std": round(float(np.std(means)), 4) if means else 0.0,
+        "brightness_jump_mean": _mean(b_jumps),
+        "brightness_jump_p95": round(float(np.percentile(b_jumps, 95)), 4) if b_jumps else 0.0,
+        "face_drift_mean": _mean(id_diffs),
+    }
+    warnings = []
+    if len(rects) < n:
+        warnings.append(f"face missing on {n - len(rects)} frames")
+    if widths:
+        if metrics["face_width_ratio_mean"] < 0.16:
+            warnings.append(
+                f"face too small: width is {metrics['face_width_ratio_mean']:.0%} of frame, need >= 25% (record closer)")
+        elif metrics["face_width_ratio_min"] < 0.10:
+            warnings.append(
+                f"face too small on some frames: min width {metrics['face_width_ratio_min']:.0%}, need >= 25%")
+    if metrics["brightness_jump_mean"] > 0.008 or metrics["brightness_jump_p95"] > 0.025:
+        warnings.append(
+            f"brightness flicker detected (jump_mean={metrics['brightness_jump_mean']}, "
+            f"jump_p95={metrics['brightness_jump_p95']})")
+    if metrics["face_drift_mean"] > 0.15:
+        warnings.append(f"face appearance drifts across frames (drift={metrics['face_drift_mean']})")
+    if metrics["face_box_jitter_mean"] > 0.03:
+        warnings.append(f"face box jitters (jitter={metrics['face_box_jitter_mean']})")
+    if kind == "avatar":
+        if metrics["frame_diff_mean"] > 0.02 or metrics["frame_diff_p95"] > 0.06:
+            warnings.append(
+                f"idle video is not static enough (motion={metrics['frame_diff_mean']}, "
+                f"p95={metrics['frame_diff_p95']}); it loops back and forth")
+        if sec and sec < 2.5:
+            warnings.append(f"idle video too short: {sec:.1f}s, need 3~6s")
+        if sec and sec > 8.0:
+            warnings.append(f"idle video too long: {sec:.1f}s, suggested 3~6s")
+    elif kind == "action_pack":
+        if metrics["frame_diff_mean"] > 0.10:
+            warnings.append(
+                f"action video changes too fast/blinks (motion={metrics['frame_diff_mean']}), keep camera fixed")
+        if sec and sec < 8.0:
+            warnings.append(f"action video too short: {sec:.1f}s, need 12~25s")
+        if sec and sec > 35.0:
+            warnings.append(f"action video too long: {sec:.1f}s, suggested 12~25s")
+    if sec and n > 0 and metrics["face_found_frames"] == 0:
+        warnings.append("no face detected at all")
+    return metrics, warnings
+
+
 def build_asset(
     asset_id: str,
     kind: str,
@@ -166,9 +314,20 @@ def build_asset(
     base_avatar: str = "",
     allow_missing_face: bool = False,
     contact_step: int = 0,
+    fps: float = 0.0,
+    target_size=None,
+    trim_seconds: float = 0.0,
+    strict: bool = False,
     progress=None,
 ) -> dict:
-    """把原始 MP4 生成可直接使用的 avatar / action_pack 素材包。"""
+    """把原始 MP4 生成可直接使用的 avatar / action_pack 素材包。
+
+    AI 生成视频常见规格不一，这里统一归一化：
+      - fps: 目标帧率（默认 25），按时间重采样，源 24/30/60fps 均可自动对齐
+      - target_size: 目标尺寸（如 "544x960"）；未传且给了 base_avatar 时自动继承主形象尺寸
+      - trim_seconds: 只取前 N 秒（0 表示不截断）
+      - strict: 质检 warnings 非空时直接失败（默认仅回传 warnings）
+    """
     if not SAFE_ID.fullmatch(str(asset_id)):
         raise ValueError("invalid asset_id")
     if kind not in ("avatar", "action_pack"):
@@ -178,6 +337,17 @@ def build_asset(
     if len(pads) != 4 or any(int(p) < 0 for p in pads):
         raise ValueError("pads must be 4 non-negative ints")
     sample_step = max(1, int(sample_step))
+    fps = float(fps or DEFAULT_FPS)
+    if not (1.0 <= fps <= 60.0):
+        raise ValueError("fps must be in [1, 60]")
+    trim_seconds = float(trim_seconds or 0.0)
+    if trim_seconds < 0:
+        raise ValueError("trim_seconds must be >= 0")
+    target_px = _parse_target_size(target_size)
+    base_shapes = _base_shape(str(base_avatar)) if base_avatar else None
+    if target_px is None and base_shapes is not None:
+        # 动作包默认跟着主形象走，避免 AI 生成视频尺寸不同导致开播加载失败
+        target_px = (int(base_shapes[0][1]), int(base_shapes[0][0]))
 
     def _p(pct):
         if progress:
@@ -186,17 +356,38 @@ def build_asset(
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise ValueError("cannot open video file")
+    src_fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+    if not math.isfinite(src_fps) or src_fps <= 0.1 or src_fps > 240.0:
+        src_fps = 0.0
+    max_out = MAX_FRAMES
+    if trim_seconds > 0:
+        max_out = min(max_out, max(1, int(round(trim_seconds * fps))))
     frames = []
+    src_index = 0
+    next_keep = 0.0
     try:
-        while len(frames) < MAX_FRAMES:
+        while len(frames) < max_out:
             ok, frame = cap.read()
             if not ok:
                 break
-            frames.append(frame)
+            if src_fps and abs(src_fps - fps) > 0.05:
+                t = src_index / src_fps
+                eps = 0.5 / src_fps
+                src_index += 1
+                if t + eps < next_keep:
+                    continue
+                while t + eps >= next_keep and len(frames) < max_out:
+                    frames.append(_fit_frame(frame, target_px) if target_px else frame)
+                    next_keep += 1.0 / fps
+            else:
+                frames.append(_fit_frame(frame, target_px) if target_px else frame)
+                src_index += 1
     finally:
         cap.release()
+    fps_effective = fps if (src_fps == 0.0 or abs(src_fps - fps) > 0.05) else src_fps
     if sample_step > 1:
         frames = frames[::sample_step]
+        fps_effective = fps_effective / sample_step
     if not frames:
         raise ValueError("no frames read from video")
     _p(25)
@@ -209,7 +400,12 @@ def build_asset(
 
     missing = [i for i, rect in enumerate(predictions) if rect is None]
     if missing and not allow_missing_face:
-        raise ValueError(f"face detection failed on {len(missing)} frames, first={missing[:20]}")
+        raise ValueError(
+            f"face detection failed on {len(missing)} frames, first={missing[:20]} "
+            f"(visible face required on every frame; avoid hands/objects covering the face or turning away)")
+    quality, warnings = _quality_metrics(frames, predictions, fps_effective, kind)
+    if strict and warnings:
+        raise ValueError("quality check failed: " + "; ".join(warnings))
 
     pady1, pady2, padx1, padx2 = map(int, pads)
     tmp_dir = CACHE_ROOT / (".tmp_build_" + asset_id)
@@ -239,10 +435,12 @@ def build_asset(
         pickle.dump(coords, f)
     _p(85)
 
-    if base_avatar:
-        base_full, base_face = _base_shape(str(base_avatar))
+    if base_shapes is not None:
+        base_full, base_face = base_shapes
         if frames[0].shape != base_full:
-            raise ValueError(f"frame size {frames[0].shape} != base_avatar {base_full}")
+            raise ValueError(
+                f"frame size {frames[0].shape} != base_avatar {base_full}; "
+                f"omit target_size or set it to match the base avatar")
         face0 = cv2.imread(str(face_dir / "00000000.png"))
         if face0.shape != base_face:
             raise ValueError(f"face size {face0.shape} != base_avatar {base_face}")
@@ -258,6 +456,10 @@ def build_asset(
         "width": int(frames[0].shape[1]), "height": int(frames[0].shape[0]),
         "img_size": int(img_size), "pads": list(pads), "sample_step": sample_step,
         "source_sha256": video_sha, "missing_face_frames": len(missing),
+        "source_fps": round(float(src_fps), 3), "fps": round(float(fps_effective), 3),
+        "target_size": list(target_px) if target_px else None,
+        "trim_seconds": trim_seconds or None,
+        "quality": quality, "warnings": warnings,
         "base_avatar": base_avatar or None, "built_at": int(time.time()),
     }, indent=2), encoding="utf-8")
 
@@ -272,6 +474,9 @@ def build_asset(
         "width": int(frames[0].shape[1]), "height": int(frames[0].shape[0]),
         "img_size": int(img_size), "missing_face_frames": len(missing),
         "source_sha256": video_sha,
+        "source_fps": round(float(src_fps), 3), "fps": round(float(fps_effective), 3),
+        "target_size": list(target_px) if target_px else None,
+        "quality": quality, "warnings": warnings,
         "contact_sheet_url": f"/v1/assets/contact/{asset_id}",
         "contact_step": sheet["step"], "contact_cells": sheet["cells"],
     }
@@ -480,6 +685,10 @@ class AssetBuildQueue:
                 base_avatar=str(params.get("base_avatar") or ""),
                 allow_missing_face=bool(params.get("allow_missing_face", False)),
                 contact_step=int(params.get("contact_step") or 0),
+                fps=float(params.get("fps") or 0),
+                target_size=params.get("target_size"),
+                trim_seconds=float(params.get("trim_seconds") or 0),
+                strict=bool(params.get("strict", False)),
                 progress=progress,
             )
         finally:
