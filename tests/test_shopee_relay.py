@@ -44,6 +44,18 @@ class ShopeeRelayTest(unittest.TestCase):
         self.assertIn('0:a:0', argv)
         self.assertNotIn(payload()['response']['stream_url_list'][0]['play_url'], argv)
 
+    def test_command_encodes_hd_bitrate_and_preset(self):
+        argv = relay.build_command(self.parse(payload()))
+        self.assertEqual(argv[argv.index('-preset') + 1], 'faster')
+        self.assertEqual(argv[argv.index('-b:v') + 1], '6000k')
+        self.assertEqual(argv[argv.index('-maxrate') + 1], '6000k')
+        self.assertEqual(argv[argv.index('-bufsize') + 1], '12000k')
+        custom = relay.build_command(self.parse(payload()), video_bitrate='4000k',
+                                     preset='veryfast')
+        self.assertEqual(custom[custom.index('-preset') + 1], 'veryfast')
+        self.assertEqual(custom[custom.index('-b:v') + 1], '4000k')
+        self.assertEqual(custom[custom.index('-maxrate') + 1], '4000k')
+
     def test_rtsp_input_has_no_listen_timeout_option(self):
         # FFmpeg 7+ reads -timeout as a listen-mode bind on the RTSP demuxer,
         # which fails playback with "Address already in use" on a busy source.

@@ -43,6 +43,9 @@ from server.asset_sync import CACHE_ROOT, MAX_BYTES, _allowed_host, _evict_lru
 CONTACT_ROOT = Path(os.environ.get("LIVE_ASSET_CONTACT_DIR", "./data/cache/contacts"))
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,60}")
 MAX_FRAMES = int(os.environ.get("LIVE_ASSET_MAX_FRAMES", "2000"))
+# 单套素材加载到内存的上限：1080×1920 每帧约 6.2MB，15 秒动作包 375 帧约 2.3GB。
+# 默认 3072MB，避免编排端上传超长高清视频把执行端内存打满（多店同时加载更危险）。
+MAX_ASSET_MEMORY_MB = int(os.environ.get("LIVE_ASSET_MAX_MB", "3072"))
 MAX_QUEUE = int(os.environ.get("LIVE_ASSET_BUILD_QUEUE", "20"))
 BUILD_DEVICE = os.environ.get("LIVE_ASSET_BUILD_DEVICE", "")
 DEFAULT_IMG_SIZE = int(os.environ.get("LIVE_ASSET_IMG_SIZE", "256"))
@@ -248,6 +251,7 @@ def _quality_metrics(frames, predictions, fps: float, kind: str):
     sec = (n / float(fps)) if fps and fps > 0 else 0.0
     metrics = {
         "frames": n, "width": w, "height": h, "fps": round(float(fps or 0), 3),
+        "hd_ready": bool(min(w, h) >= 720 and max(w, h) >= 1280),
         "duration_sec": round(sec, 2),
         "face_found_frames": len(rects),
         "face_width_ratio_mean": _mean(widths),
@@ -365,6 +369,20 @@ def build_asset(
     frames = []
     src_index = 0
     next_keep = 0.0
+    mem_limit = MAX_ASSET_MEMORY_MB * 1024 * 1024
+    mem_bytes = 0
+
+    def _append(frame):
+        nonlocal mem_bytes
+        mem_bytes += int(frame.nbytes)
+        if mem_bytes > mem_limit:
+            h, w = frame.shape[:2]
+            raise ValueError(
+                f"asset exceeds memory limit {MAX_ASSET_MEMORY_MB}MB at {len(frames) + 1} frames "
+                f"({w}x{h}); shorten the clip (trim_seconds), build at 720x1280, "
+                f"or raise LIVE_ASSET_MAX_MB")
+        frames.append(frame)
+
     try:
         while len(frames) < max_out:
             ok, frame = cap.read()
@@ -377,10 +395,10 @@ def build_asset(
                 if t + eps < next_keep:
                     continue
                 while t + eps >= next_keep and len(frames) < max_out:
-                    frames.append(_fit_frame(frame, target_px) if target_px else frame)
+                    _append(_fit_frame(frame, target_px) if target_px else frame)
                     next_keep += 1.0 / fps
             else:
-                frames.append(_fit_frame(frame, target_px) if target_px else frame)
+                _append(_fit_frame(frame, target_px) if target_px else frame)
                 src_index += 1
     finally:
         cap.release()
@@ -472,6 +490,7 @@ def build_asset(
     return {
         "asset_id": asset_id, "kind": kind, "frames": len(frames),
         "width": int(frames[0].shape[1]), "height": int(frames[0].shape[0]),
+        "hd_ready": bool(quality.get("hd_ready")),
         "img_size": int(img_size), "missing_face_frames": len(missing),
         "source_sha256": video_sha,
         "source_fps": round(float(src_fps), 3), "fps": round(float(fps_effective), 3),

@@ -203,6 +203,16 @@ class RTCManager:
         pc.addTrack(player.audio)
         pc.addTrack(player.video)
 
+        # 固定 VP8：由 server/rtc_encoder.py 接管的高质量 VP8 编码器出流，
+        # 不落到 aiortc 默认的低码率 H264 Baseline。
+        capabilities = RTCRtpSender.getCapabilities("video")
+        preferences = [c for c in capabilities.codecs if c.name == "VP8"]
+        preferences += [c for c in capabilities.codecs if c.name == "rtx"]
+        for transceiver in pc.getTransceivers():
+            if transceiver.kind == "video" and preferences:
+                transceiver.setCodecPreferences(preferences)
+                break
+
         await pc.setLocalDescription(await pc.createOffer())
 
         async with aiohttp.ClientSession() as session:

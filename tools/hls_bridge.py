@@ -9,6 +9,11 @@ import time
 
 SHOPS = [s.strip() for s in os.environ.get("HLS_BRIDGE_SHOPS", "shop_a,shop_b,shop_c").split(",") if s.strip()]
 RTSP_HOST = os.environ.get("HLS_BRIDGE_RTSP_HOST", "127.0.0.1:8556")
+# 预览转码质量：原来 ultrafast + 默认 CRF23 看直播像蒙了一层雾，改成 4 Mbps veryfast。
+HLS_VIDEO_BITRATE = os.environ.get("HLS_BRIDGE_VIDEO_BITRATE", "4000k")
+HLS_VIDEO_MAXRATE = os.environ.get("HLS_BRIDGE_VIDEO_MAXRATE", "4500k")
+HLS_VIDEO_BUFSIZE = os.environ.get("HLS_BRIDGE_VIDEO_BUFSIZE", "8000k")
+HLS_VIDEO_PRESET = os.environ.get("HLS_BRIDGE_VIDEO_PRESET", "veryfast")
 STOP = False
 
 
@@ -17,8 +22,9 @@ def cmd_for(shop_id):
         "ffmpeg", "-hide_banner", "-loglevel", "warning",
         "-rtsp_transport", "tcp",
         "-i", f"rtsp://{RTSP_HOST}/live/{shop_id}",
-        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+        "-c:v", "libx264", "-preset", HLS_VIDEO_PRESET, "-tune", "zerolatency",
         "-pix_fmt", "yuv420p", "-g", "25", "-keyint_min", "25",
+        "-b:v", HLS_VIDEO_BITRATE, "-maxrate", HLS_VIDEO_MAXRATE, "-bufsize", HLS_VIDEO_BUFSIZE,
         "-c:a", "aac", "-b:a", "96k",
         "-f", "rtsp", "-rtsp_transport", "tcp",
         f"rtsp://{RTSP_HOST}/live/view_{shop_id}",

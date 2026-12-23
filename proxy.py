@@ -1544,11 +1544,12 @@ class FLVParser:
         return bytes(self.header) + b"".join(self.recent)
 
 
-# 转码码率：默认 1000k。人像画面变化小，1Mbps 足够清晰；
-# 带宽吃紧（SSH 隧道 / 弱网）时可调低到 700k，画质优先可到 2000k。
-FLV_BITRATE = os.getenv("FLV_BITRATE", "1000k")
-FLV_MAXRATE = os.getenv("FLV_MAXRATE", "1200k")
-FLV_BUFSIZE = os.getenv("FLV_BUFSIZE", "1400k")
+# 转码码率：默认 3000k（原 1000k 在 544×960 上明显发糊）。
+# 带宽吃紧（SSH 隧道 / 弱网）时可调低到 1200k~2000k，画质优先可到 5000k。
+FLV_BITRATE = os.getenv("FLV_BITRATE", "3000k")
+FLV_MAXRATE = os.getenv("FLV_MAXRATE", "3500k")
+FLV_BUFSIZE = os.getenv("FLV_BUFSIZE", "6000k")
+FLV_PRESET = os.getenv("FLV_PRESET", "veryfast")
 
 
 class FLVBroadcaster:
@@ -1575,7 +1576,7 @@ class FLVBroadcaster:
             "-rtsp_transport", "tcp",
             "-fflags", "nobuffer", "-flags", "low_delay",
             "-i", "rtsp://127.0.0.1:8556/live/stream",
-            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+            "-c:v", "libx264", "-preset", FLV_PRESET, "-tune", "zerolatency",
             "-b:v", FLV_BITRATE, "-maxrate", FLV_MAXRATE, "-bufsize", FLV_BUFSIZE,
             "-x264-params", "keyint=25:min-keyint=25:scenecut=0:rc-lookahead=0:sync-lookahead=0:bframes=0",
             "-r", "25", "-g", "25", "-pix_fmt", "yuv420p",

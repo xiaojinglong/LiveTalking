@@ -165,7 +165,7 @@ curl -s -H "X-Gateway-Token: <TOKEN>" \
 - 生成后取 `GET /v1/assets/contact/{asset_id}`（带 token）得到带 `#帧号` 的抽帧联系表，据此数出 `bounds = [start, hold_start, hold_end, end]` 与 `lower_start`，再在 `POST /v1/shops` 中连同 `action_pack.avatar` 一起下发。需要更密的帧号可调 `contact_step`。
 
 **录制要求**（与 `AVATAR_VIDEO_SPEC.md` 一致）：
-- `kind=avatar`：竖屏、与主形象一致的分辨率（当前线上为 **544×960**，拍摄规范目标 720×1280；只要同店的形象包与动作包尺寸一致即可）、25fps、3~6 秒 MP4(H.264)，半身正脸、脸宽 ≥ 1/4 画面、全程静止、纯色背景均匀光。
+- `kind=avatar`：竖屏、**建议 1080×1920（最低 720×1280）**、25fps、3~6 秒 MP4(H.264)，半身正脸、脸宽 ≥ 1/4 画面、全程静止、纯色背景均匀光。同店的形象包与动作包尺寸必须一致；旧的 544×960 素材仍可播放但属于标清，高清要求见 2.6.2。
 - `kind=action_pack`：**同一主播/机位/服装/灯光/分辨率**，连续录「空手待机 → 拿起商品 → 持握展示 → 放回桌面 → 回到待机」约 20~25 秒，手与商品全程不挡脸。
 
 #### 2.6.1 用 AI 生成视频充当源素材（文生视频 / 图生视频）
@@ -194,6 +194,37 @@ curl -s -H "X-Gateway-Token: <TOKEN>" \
 - 720×1280@30fps 15 秒动作 → 传 `base_avatar` 自动归一化 → 46 秒完成，输出 375 帧 @25fps、544×960，与主形象全图/人脸 shape 完全一致，`load_avatar` 通过。
 - 遮脸 0.4 秒样本 → 10 秒即失败并报 `face detection failed on 11 frames, first=[50..60]`。
 - 亮度闪烁样本 → 非严格模式完成并回传 2 条 `warnings`；`strict=true` 直接失败并列明原因。
+
+#### 2.6.2 高清画质（1080×1920）与出流参数
+
+执行端推 Shopee 的链路是：`数字人引擎(BGR 帧) → 本地 WHIP/VP8 → MediaMTX → ffmpeg(libx264) → Shopee RTMP`。默认参数已按高清调好：
+- WHIP 中间流：VP8 上限 8 Mbps，关闭降噪与静态块丢弃（aiortc 原始默认只有 500 kbps，还强制抹平背景/皮肤纹理，进入转推前画面就已经糊）；
+- Shopee 出流：libx264 6 Mbps CBR、`preset=faster`、GOP 50、无 B 帧；
+- 预览转码：HLS bridge 4 Mbps、FLV 预览 3 Mbps。
+
+**码率只能保住细节，不能凭空生成细节，要真正高清，素材本身必须高清**：
+
+| 素材 | 建议分辨率 | 说明 |
+|---|---|---|
+| 形象包 `avatar` | **1080×1920**（最低 720×1280） | 实拍/AI 生成视频直接用 1080×1920@25/30fps；上传时 `target_size=1080x1920`（不传则保持源尺寸，不会自动缩到 544×960） |
+| 动作包 `action_pack` | 与主形象**完全相同**分辨率 | 上传时传 `base_avatar`，执行端自动继承主形象尺寸并做全图/人脸 shape 强校验；旧 544×960 动作包不能直接配新 1080×1920 形象，需同一套高清源重新生成 |
+
+- 旧 544×960 素材仍能播（链路码率提升后色块/涂抹感会明显减少），但放大后依然偏软；编排端按 1080×1920 重新生成并上传形象包与动作包，再在 `POST /v1/shops` 的 `start`/`update` 里换成新 `asset_id` 即生效，执行端无需重启。
+- 内存：1080×1920 每帧约 6.2 MB，5 秒 idle（125 帧）≈ 0.8 GB，15 秒动作包（375 帧）≈ 2.3 GB。`/v1/assets/build` 默认单套内存上限 `LIVE_ASSET_MAX_MB=3072`（约 19 秒 1080p 动作包），超限任务直接失败并提示截短或改用 720×1280；多店建议共用同一套形象/动作包（帧只读共享），动作包缓存默认 `LIVE_AVATAR_CACHE=4` 套。
+- 构建结果 `result` 与 `quality` 新增 `hd_ready` 字段（短边 ≥720 且长边 ≥1280 为 `true`），编排端可据此判断素材是否达到高清档。
+- 可调环境变量（不设即用默认值，写在对应 supervisor 配置的 `environment` 里）：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `LIVE_RTC_VP8_BITRATE` | `8000000` | WHIP 中间流码率上限（bps）；3 店并发 1080p 且 CPU 吃紧时可降到 `5000000` |
+| `LIVE_RTC_VP8_CPU_USED` | `-4` | libvpx 速度/质量档：越大越快越省 CPU（如 `-2`），越小越慢但保留更多细节（`-6` 最快但略糊） |
+| `LIVE_RTC_VP8_THREADS` | `2` | 单路 VP8 编码线程数 |
+| `LIVE_RTC_VP8_ENABLED` | `1` | 设 `0` 退回 aiortc 原始低码率编码器 |
+| `LIVE_RELAY_VIDEO_BITRATE` / `_MAXRATE` / `_BUFSIZE` / `_PRESET` | `6000k` / 同码率 / `12000k` / `faster` | Shopee 推流编码；弱网或平台限码率时可降 `3500k` |
+| `HLS_BRIDGE_VIDEO_BITRATE` / `HLS_BRIDGE_VIDEO_PRESET` | `4000k` / `veryfast` | 预览 HLS 转码质量 |
+| `FLV_BITRATE` / `FLV_PRESET` | `3000k` / `veryfast` | FLV 预览质量（SSH 隧道带宽紧时可降 `1500k`） |
+| `LIVE_ASSET_MAX_MB` | `3072` | 单套素材内存上限（MB） |
+| `LIVE_AVATAR_CACHE` | `4` | 动作包帧缓存套数（每套高清包很占内存，按机器内存调整） |
 
 ### 2.7 声音素材生成（上传录音 → 复刻成可复用音色）
 

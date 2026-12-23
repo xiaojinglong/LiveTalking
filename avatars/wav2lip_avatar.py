@@ -91,10 +91,20 @@ def load_avatar(avatar_id):
     input_face_list = glob.glob(os.path.join(face_imgs_path, '*.[jpJP][pnPN]*[gG]'))
     input_face_list = sorted(input_face_list, key=lambda x: int(os.path.splitext(os.path.basename(x))[0]))
     face_list_cycle = read_imgs(input_face_list)
+    total_bytes = sum(getattr(f, 'nbytes', 0) for f in frame_list_cycle) + \
+        sum(getattr(f, 'nbytes', 0) for f in face_list_cycle)
+    logger.info('avatar %s loaded: %d full frames %s, %.0f MB in memory',
+                avatar_id, len(frame_list_cycle),
+                frame_list_cycle[0].shape if frame_list_cycle else None,
+                total_bytes / (1024 * 1024))
 
     return frame_list_cycle,face_list_cycle,coord_list_cycle
 
-@lru_cache(maxsize=8)
+# 多店共享同一套动作包时只加载一份帧到内存；高清素材很占内存（1080×1920
+# 约 6.2MB/帧），默认缓存 4 套，可用 LIVE_AVATAR_CACHE 调整。
+_AVATAR_CACHE_SIZE = max(1, int(os.environ.get('LIVE_AVATAR_CACHE', '4')))
+
+@lru_cache(maxsize=_AVATAR_CACHE_SIZE)
 def load_action_avatar(avatar_id):
     """多个店铺会话共用同一套动作包时只加载一份帧到内存（帧数据只读复用）。"""
     return load_avatar(avatar_id)

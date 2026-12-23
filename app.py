@@ -134,6 +134,10 @@ def main():
     from config import parse_args
     opt = parse_args()
 
+    # 高清出流：接管 aiortc 的 VP8 编码器（提高码率、关闭降噪/静态块丢弃）
+    from server.rtc_encoder import install as install_rtc_encoder
+    install_rtc_encoder()
+
     # 初始化管理数据库（形象管理）
     from server import admin_db
     admin_db.init_db(os.path.join(getattr(opt, 'data_path', './data'), 'admin.db'))

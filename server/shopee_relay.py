@@ -20,6 +20,19 @@ SOURCE = 'rtsp://127.0.0.1:8556/live/stream'
 MAX_JSON = 128 * 1024
 SHOPEE_DOMAINS = ('shopee.cn', 'shopee.co.th', 'shopee.sg', 'shopee.com')
 
+# Shopee 推流画面参数：默认 6 Mbps CBR、faster 档。此前 2500k + veryfast 在
+# 544×960 上已经偏软，放大到 720×1280 / 1080×1920 时文字与商品边缘会明显发糊。
+# 可用环境变量覆盖：LIVE_RELAY_VIDEO_BITRATE / MAXRATE / BUFSIZE / PRESET。
+def _env(name: str, default: str) -> str:
+    value = os.environ.get(name, '').strip()
+    return value or default
+
+
+VIDEO_BITRATE = _env('LIVE_RELAY_VIDEO_BITRATE', '6000k')
+VIDEO_MAXRATE = _env('LIVE_RELAY_VIDEO_MAXRATE', VIDEO_BITRATE)
+VIDEO_BUFSIZE = _env('LIVE_RELAY_VIDEO_BUFSIZE', '12000k')
+VIDEO_PRESET = _env('LIVE_RELAY_VIDEO_PRESET', 'faster')
+
 
 @dataclass(frozen=True)
 class Destination:
@@ -77,15 +90,21 @@ def parse_destination(payload, *, session_id, allowed_statuses, allow_production
     return Destination(actual_id, ingest.rstrip('/'), key)
 
 
-def build_command(destination, ffmpeg='ffmpeg', source=SOURCE):
+def build_command(destination, ffmpeg='ffmpeg', source=SOURCE, *,
+                  video_bitrate=None, video_maxrate=None, video_bufsize=None,
+                  preset=None):
+    bitrate = video_bitrate or VIDEO_BITRATE
+    maxrate = video_maxrate or video_bitrate or VIDEO_MAXRATE
+    bufsize = video_bufsize or VIDEO_BUFSIZE
+    preset = preset or VIDEO_PRESET
     return [
         ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'quiet',
         '-progress', 'pipe:1', '-stats_period', '5',
         '-rtsp_transport', 'tcp', '-i', source,
         '-map', '0:v:0', '-map', '0:a:0',
-        '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
+        '-c:v', 'libx264', '-preset', preset, '-tune', 'zerolatency',
         '-pix_fmt', 'yuv420p', '-r', '25', '-g', '50', '-bf', '0',
-        '-b:v', '2500k', '-maxrate', '2500k', '-bufsize', '5000k',
+        '-b:v', bitrate, '-maxrate', maxrate, '-bufsize', bufsize,
         '-c:a', 'aac', '-ar', '44100', '-ac', '2', '-b:a', '128k',
         '-f', 'flv', '-flvflags', 'no_duration_filesize', '-rw_timeout', '8000000',
         # Explicitly use the whole ingest path as the app, not a stream name.
