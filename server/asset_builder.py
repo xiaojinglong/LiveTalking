@@ -8,6 +8,10 @@ asset_id 引用，无需编排端了解 coords.pkl / full_imgs / face_imgs 内�
   - full_imgs/00000000.png ... 纯数字文件名，按整数排序
   - face_imgs/00000000.png ... img_size×img_size 人脸裁切（默认 256，与主形象包一致）
   - coords.pkl             ... [(y1, y2, x1, y2), ...]，T=5 平滑
+
+kind=voice 走 build_voice：原始录音（mp3/wav/m4a/ogg/flac）经 ffmpeg 归一化
+为 16kHz 单声道并做质量校验，落 data/cache/voices/<asset_id>/reference.wav，
+再向常驻音色服务注册；直播时 refaudio="voice:<asset_id>" 即可实时合成。
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ import os
 import pickle
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 import uuid
@@ -29,6 +34,7 @@ from urllib.request import urlopen
 
 import cv2
 import numpy as np
+import soundfile as sf
 
 from utils.logger import logger
 from server.asset_sync import CACHE_ROOT, MAX_BYTES, _allowed_host, _evict_lru
@@ -40,6 +46,12 @@ MAX_QUEUE = int(os.environ.get("LIVE_ASSET_BUILD_QUEUE", "20"))
 BUILD_DEVICE = os.environ.get("LIVE_ASSET_BUILD_DEVICE", "")
 DEFAULT_IMG_SIZE = int(os.environ.get("LIVE_ASSET_IMG_SIZE", "256"))
 DEFAULT_PADS = (0, 10, 0, 0)
+VOICE_ROOT = Path(os.environ.get("LIVE_VOICE_DIR", "./data/cache/voices")).resolve()
+VOICE_SERVICE = os.environ.get("LIVE_VOICE_SERVICE", "http://127.0.0.1:8021").rstrip("/")
+VOICE_MAX_BYTES = int(os.environ.get("LIVE_VOICE_MAX_BYTES", str(20 * 1024 * 1024)))
+VOICE_MIN_SEC = float(os.environ.get("LIVE_VOICE_MIN_SEC", "5"))
+VOICE_MAX_SEC = float(os.environ.get("LIVE_VOICE_MAX_SEC", "60"))
+AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac", ".opus"}
 
 
 def _smooth_boxes(boxes, T):
@@ -80,12 +92,12 @@ def _detect_faces(frames, device, batch_size=16, nosmooth=False):
     return predictions
 
 
-def _download_video(url: str, sha256: str, dst: Path):
+def _download_source(url: str, sha256: str, dst: Path, max_bytes: int = MAX_BYTES, label: str = "video"):
     u = urlsplit(url)
     if u.scheme != "https" and not (u.scheme == "http" and os.environ.get("LIVE_ASSET_ALLOW_HTTP") == "1"):
-        raise ValueError("video url must be https")
+        raise ValueError(f"{label} url must be https")
     if not u.hostname or not _allowed_host(u.hostname):
-        raise ValueError("video host is not allowed")
+        raise ValueError(f"{label} host is not allowed")
     if sha256 and not re.fullmatch(r"[0-9a-fA-F]{64}", str(sha256)):
         raise ValueError("sha256 must be 64 hex chars")
     digest = hashlib.sha256()
@@ -96,12 +108,12 @@ def _download_video(url: str, sha256: str, dst: Path):
             if not chunk:
                 break
             size += len(chunk)
-            if size > MAX_BYTES:
-                raise ValueError("video exceeds size limit")
+            if size > max_bytes:
+                raise ValueError(f"{label} exceeds size limit")
             digest.update(chunk)
             out.write(chunk)
     if sha256 and digest.hexdigest().lower() != str(sha256).lower():
-        raise ValueError("video sha256 mismatch")
+        raise ValueError(f"{label} sha256 mismatch")
     return size
 
 
@@ -265,6 +277,102 @@ def build_asset(
     }
 
 
+def build_voice(asset_id: str, audio_path: str, progress=None) -> dict:
+    """把编排端上传的参考录音复刻为可复用的音色素材。
+
+    零样本克隆无需训练：归一化为 16kHz 单声道、做时长/静音/削波校验、
+    落 data/cache/voices/<asset_id>/reference.wav 并向常驻音色服务注册。
+    直播时用 refaudio="voice:<asset_id>" 即可合成任意新话术。
+    """
+    if not SAFE_ID.fullmatch(str(asset_id)):
+        raise ValueError("invalid asset_id")
+    src = Path(str(audio_path))
+    if not src.is_file() or src.suffix.lower() not in AUDIO_EXTS:
+        raise ValueError("unsupported audio file, use wav/mp3/m4a/ogg/flac")
+    if src.stat().st_size > VOICE_MAX_BYTES:
+        raise ValueError("audio exceeds size limit")
+
+    def _p(pct):
+        if progress:
+            progress(int(pct))
+
+    _p(20)
+    tmp_dir = VOICE_ROOT / (".tmp_voice_" + asset_id)
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_dir.mkdir(parents=True)
+    norm_wav = tmp_dir / "reference.wav"
+    try:
+        cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vn",
+               "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(norm_wav)]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if res.returncode or not norm_wav.is_file():
+            raise ValueError("ffmpeg decode failed: " + (res.stderr or "").strip()[:200])
+        pcm, sr = sf.read(str(norm_wav), dtype="float32")
+        pcm = np.asarray(pcm).reshape(-1)
+        duration = len(pcm) / float(sr)
+        if duration < VOICE_MIN_SEC or duration > VOICE_MAX_SEC:
+            raise ValueError(f"audio duration {duration:.1f}s out of range [{VOICE_MIN_SEC}, {VOICE_MAX_SEC}]s")
+        rms = float(np.sqrt(np.mean(pcm ** 2)))
+        peak = float(np.max(np.abs(pcm)))
+        if rms < 0.005:
+            raise ValueError("audio is too quiet or mostly silent; please re-record")
+        if peak > 0.999:
+            raise ValueError("audio is clipped; please re-record without distortion")
+        frame = 320  # 20ms @16k
+        n = len(pcm) // frame
+        energies = np.sqrt(np.mean((pcm[:n * frame].reshape(n, frame)) ** 2, axis=1))
+        voiced_ratio = float(np.mean(energies > 0.002))
+        if voiced_ratio < 0.3:
+            raise ValueError("too much silence in reference audio; please re-record")
+        _p(65)
+
+        digest = hashlib.sha256()
+        with open(src, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(chunk)
+        source_sha = digest.hexdigest()
+        (tmp_dir / "manifest.json").write_text(json.dumps({
+            "asset_id": asset_id, "kind": "voice", "duration": round(duration, 2),
+            "sample_rate": sr, "rms": round(rms, 5), "peak": round(peak, 5),
+            "voiced_ratio": round(voiced_ratio, 3), "sha256": source_sha,
+            "refaudio": f"voice:{asset_id}", "built_at": int(time.time()),
+        }, indent=2), encoding="utf-8")
+        dest = VOICE_ROOT / asset_id
+        if dest.exists():
+            shutil.rmtree(dest)
+        tmp_dir.rename(dest)
+        _p(85)
+    finally:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    registered, register_error = False, ""
+    try:
+        import urllib.request
+        token = os.environ.get("LIVE_VOICE_TOKEN") or os.environ.get("LIVE_GATEWAY_TOKEN", "")
+        req = urllib.request.Request(
+            VOICE_SERVICE + "/v1/voices",
+            data=json.dumps({"voice_id": asset_id,
+                             "wav_path": str((VOICE_ROOT / asset_id / "reference.wav").resolve())}).encode(),
+            headers={"Content-Type": "application/json", "X-Gateway-Token": token},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            registered = json.loads(resp.read().decode()).get("code", -1) == 0
+    except Exception as exc:
+        register_error = str(exc)
+        logger.warning("[voice] register failed voice=%s: %s", asset_id, exc)
+    _p(100)
+    return {
+        "asset_id": asset_id, "kind": "voice", "refaudio": f"voice:{asset_id}",
+        "duration": round(duration, 2), "sample_rate": sr,
+        "rms": round(rms, 5), "peak": round(peak, 5),
+        "voiced_ratio": round(voiced_ratio, 3), "sha256": source_sha,
+        "registered": registered, "register_error": register_error,
+    }
+
+
 def _cuda_available():
     try:
         import torch
@@ -347,16 +455,24 @@ class AssetBuildQueue:
     def _execute(params: dict, progress) -> dict:
         tmp_video = params.get("_tmp_video")
         try:
+            kind = str(params.get("kind") or "avatar")
             video_path = tmp_video or params.get("_video_path", "")
             if not video_path and params.get("url"):
-                fd, video_path = tempfile.mkstemp(prefix="lt_asset_", suffix=".mp4")
+                suffix = ".mp3" if kind == "voice" else ".mp4"
+                fd, video_path = tempfile.mkstemp(prefix="lt_asset_", suffix=suffix)
                 os.close(fd)
-                _download_video(str(params["url"]), str(params.get("sha256") or ""), Path(video_path))
+                _download_source(
+                    str(params["url"]), str(params.get("sha256") or ""), Path(video_path),
+                    max_bytes=VOICE_MAX_BYTES if kind == "voice" else MAX_BYTES,
+                    label="audio" if kind == "voice" else "video",
+                )
                 params["_tmp_video"] = video_path
             if not video_path or not os.path.isfile(video_path):
-                raise ValueError("no video source")
+                raise ValueError("no source file")
+            if kind == "voice":
+                return build_voice(str(params["asset_id"]), video_path, progress=progress)
             return build_asset(
-                str(params["asset_id"]), str(params.get("kind") or "avatar"), video_path,
+                str(params["asset_id"]), kind, video_path,
                 img_size=int(params.get("img_size") or DEFAULT_IMG_SIZE),
                 pads=params.get("pads") or DEFAULT_PADS,
                 nosmooth=bool(params.get("nosmooth", False)),

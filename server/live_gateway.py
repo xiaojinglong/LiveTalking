@@ -26,6 +26,7 @@ import os
 import re
 import tempfile
 import time
+from pathlib import Path
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
@@ -36,7 +37,7 @@ from utils.logger import logger
 SHOP_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
 REQ_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
 ASSET_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,60}")
-MAX_BODY = 256 * 1024
+MAX_BODY = 32 * 1024 * 1024
 
 TOKEN = os.environ.get("LIVE_GATEWAY_TOKEN", "")
 INTERNAL_BASE = os.environ.get("LIVE_INTERNAL_BASE", "http://127.0.0.1:8010").rstrip("/")
@@ -475,13 +476,14 @@ class Gateway:
         return str(v).strip().lower() in ("1", "true", "yes", "on")
 
     async def build_assets(self, request):
-        """上传原始 MP4（multipart 或签名 URL），异步生成 avatar / action_pack。"""
+        """上传原始 MP4 或参考录音（multipart/签名 URL），异步生成 avatar / action_pack / voice。"""
         guard = await self.check_auth(request)
         if guard:
             return guard
         params = {}
         try:
-            from server.asset_builder import MAX_BYTES as BUILD_MAX_BYTES
+            from server.asset_builder import (MAX_BYTES as BUILD_MAX_BYTES,
+                                              VOICE_MAX_BYTES, AUDIO_EXTS)
             if request.content_type.startswith("multipart/"):
                 form = await request.post()
                 for k in ("asset_id", "kind", "url", "sha256", "base_avatar",
@@ -494,14 +496,25 @@ class Gateway:
                 for k in ("allow_missing_face", "nosmooth"):
                     if k in form:
                         params[k] = self._bool(form[k])
-                upload = form.get("video")
-                if upload is None or not hasattr(upload, "file"):
-                    return err("video file is required", 400)
-                fd, tmp_path = tempfile.mkstemp(prefix="lt_upload_", suffix=".mp4")
+                is_voice = str(params.get("kind") or "").lower() == "voice"
+                upload = None
+                for field in (("audio", "video", "file") if is_voice else ("video", "file")):
+                    cand = form.get(field)
+                    if cand is not None and hasattr(cand, "file"):
+                        upload = cand
+                        break
+                if upload is None:
+                    return err("audio file is required" if is_voice else "video file is required", 400)
+                suffix = ".mp3" if is_voice else ".mp4"
+                orig_suffix = Path(str(getattr(upload, "filename") or "")).suffix.lower()
+                if is_voice and orig_suffix in AUDIO_EXTS:
+                    suffix = orig_suffix
+                limit = VOICE_MAX_BYTES if is_voice else BUILD_MAX_BYTES
+                fd, tmp_path = tempfile.mkstemp(prefix="lt_upload_", suffix=suffix)
                 os.close(fd)
                 try:
                     await asyncio.get_event_loop().run_in_executor(
-                        None, self._save_upload, upload.file, tmp_path, BUILD_MAX_BYTES
+                        None, self._save_upload, upload.file, tmp_path, limit
                     )
                 except Exception:
                     if os.path.isfile(tmp_path):
