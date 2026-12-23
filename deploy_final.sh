@@ -1,205 +1,240 @@
 #!/bin/bash
 # ============================================================
-# LiveTalking 云端 4090 一键部署脚本（幂等，可重复执行）
-# 配套文档：FINAL_DEPLOY_RUNBOOK.md
-# 前提：4090 容器、Python3.12 环境已激活、项目代码已在 $LT
+# LiveTalking GPU 节点一键部署脚本（幂等，可重复执行）
+#
+# 做的事：
+#   1) 系统依赖：ffmpeg（含 libx264）
+#   2) Python 强依赖：requirements.txt（精确版本）+ voxcpm 无冗余安装
+#   3) 模型权重：tools/fetch_models.py 下载并 sha256 强校验
+#      （wav2lip.pth / s3fd.pth / VoxCPM2 全量）
+#   4) MediaMTX v1.11.3（校验 sha256）与配置文件
+#   5) 生成 / 更新 supervisor 服务配置（gateway/avatar/voice/hls-bridge/mediamtx）
+#   6) 运行 tools/verify_deps.py 验收，不通过直接失败
+#   7) 启动/重启服务并做健康检查
+#
+# 可选环境变量：
+#   LT_ROOT=/opt/data/LiveTalking        项目目录
+#   LT_PYTHON=...                        指定 Python；不存在则新建 venv 到 /opt/data/lt-venv
+#   LT_MODELS_DIR=...                    模型目录（默认 $LT_ROOT/models）
+#   LT_MODEL_BUNDLE_DIR=...              离线模型包目录（优先于联网）
+#   LT_MODEL_MIRROR=https://...          自建模型镜像/对象存储前缀
+#   LT_CONF_DIR=/etc/supervisor/conf.d   supervisor 配置目录
+#   LT_NO_RESTART=1                      只部署与验收，不重启服务
 # 用法：bash deploy_final.sh
 # ============================================================
-set -e
+set -euo pipefail
 
-LT=/opt/data/LiveTalking
-STREAM=/opt/data/stream
+LT="${LT_ROOT:-/opt/data/LiveTalking}"
+STREAM="${LT_STREAM:-/opt/data/stream}"
+PY="${LT_PYTHON:-/usr/local/miniconda3/envs/py312/bin/python}"
+PIP_INDEX="${LT_PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+MODELS_DIR="${LT_MODELS_DIR:-$LT/models}"
+CONF_DIR="${LT_CONF_DIR:-/etc/supervisor/conf.d}"
+LOG_DIR="$LT/data/logs"
+TOKEN_FILE="$LT/data/private/gateway_token"
+MEDIAMTX_VERSION="v1.11.3"
+MEDIAMTX_SHA256="b2e65c0be00434b13e01feb64e85af4bc65fa3c62d1b9aa2d4139bd28d795cba"
+DEFAULT_AVATAR="${LT_DEFAULT_AVATAR:-wav2lip_host_calm2_20261215}"
+DEFAULT_REF="${LT_DEFAULT_REF:-en-US-AriaNeural}"
 
-echo "==== [0/7] 环境检查 ===="
+echo "==== [1/8] 环境与系统包 ===="
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || { echo "!! 未检测到 GPU"; exit 1; }
-python -c "import sys; print('python', sys.version.split()[0])"
-mkdir -p "$STREAM" "$LT/models" "$LT/data/avatars"
-
-echo "==== [1/7] 系统包：ffmpeg（必须是 apt 版，带 libx264）===="
-if ! /usr/bin/ffmpeg -encoders 2>/dev/null | grep -q libx264; then
+mkdir -p "$STREAM" "$MODELS_DIR" "$LT/data/avatars" "$LOG_DIR" "$LT/data/private" "$CONF_DIR"
+# 注意：pipefail 下不能用 `ffmpeg | grep -q`（grep 提前退出会让 ffmpeg 收到 SIGPIPE 误判缺失）
+if [ "$(/usr/bin/ffmpeg -hide_banner -encoders 2>/dev/null | grep -c libx264 || true)" = "0" ]; then
   apt-get update -y && apt-get install -y ffmpeg wget tar
 fi
-/usr/bin/ffmpeg -encoders 2>/dev/null | grep libx264 && echo "ffmpeg OK"
+[ "$(/usr/bin/ffmpeg -hide_banner -encoders 2>/dev/null | grep -c libx264 || true)" != "0" ] && echo "ffmpeg OK (libx264 present)"
 
-echo "==== [2/7] Python 类库 ===="
+echo "==== [2/8] Python 类库（强依赖，精确版本）===="
 cd "$LT"
-python - <<'EOF'
-import importlib.util as u
-need = {
-  'torch':'torch', 'aiortc':'aiortc', 'aiohttp':'aiohttp', 'aiohttp_cors':'aiohttp_cors',
-  'edge_tts':'edge_tts', 'cv2':'opencv-python-headless', 'soundfile':'soundfile==0.12.1',
-  'resampy':'resampy', 'librosa':'librosa', 'numpy':'numpy', 'scipy':'scipy',
-  'einops':'einops', 'transformers':'transformers', 'diffusers':'diffusers',
-  'accelerate':'accelerate', 'openai':'openai', 'websockets':'websockets==12.0',
-  'dashscope':'dashscope', 'flask':'flask', 'yaml':'pyyaml', 'dotenv':'python-dotenv',
-}
-missing = [pkg for mod, pkg in need.items() if u.find_spec(mod) is None]
-print('MISSING=' + ' '.join(missing) if missing else 'ALL_PRESENT')
-if missing:
-    import subprocess, sys
-    subprocess.check_call([sys.executable, '-m', 'pip', 'install', *missing])
-EOF
-python - <<'EOF'
-import aiortc
-v = tuple(int(x) for x in aiortc.__version__.split('.')[:2])
-print('aiortc', aiortc.__version__, 'OK' if v >= (1, 17) else 'TOO_OLD')
-EOF
-
-echo "==== [3/7] 模型与形象检查（缺失则提示手动下载）===="
-if [ ! -f "$LT/models/wav2lip.pth" ]; then
-  echo "!! 缺少 models/wav2lip.pth"
-  echo "   请从 https://pan.quark.cn/s/83a750323ef0 下载 wav2lip256.pth 并重命名为 wav2lip.pth"
+if [ ! -x "$PY" ]; then
+  echo "未找到 $PY，创建独立 venv：/opt/data/lt-venv"
+  BASE_PY="$(command -v python3.12 || command -v python3)"
+  "$BASE_PY" -m venv /opt/data/lt-venv
+  PY=/opt/data/lt-venv/bin/python
 fi
-if [ ! -d "$LT/data/avatars/wav2lip_avatar_glass_man" ] && [ ! -d "$LT/avatars/wav2lip/wav2lip_avatar_glass_man" ]; then
-  echo "!! 未找到形象 wav2lip_avatar_glass_man，请解压 wav2lip256_avatar1.tar.gz 到 data/avatars/"
-fi
+"$PY" -V
 
-echo "==== [4/7] MediaMTX 下载 + 配置 ===="
+# 优先用锁文件精确还原；voxcpm 的元数据声明了 gradio/funasr/datasets 等运行时用不到的大包，
+# 因此统一 --no-deps 安装（传递依赖已全部列在 lock 中），无 lock 时回退 requirements.txt。
+if [ -f requirements.lock.txt ]; then
+  "$PY" -m pip install -q -i "$PIP_INDEX" --no-deps -r requirements.lock.txt
+else
+  TMP_REQ="$(mktemp /tmp/lt_req_XXXX.txt)"
+  grep -v '^voxcpm==' requirements.txt > "$TMP_REQ"
+  "$PY" -m pip install -q -i "$PIP_INDEX" -r "$TMP_REQ"
+  "$PY" -m pip install -q --no-deps -i "$PIP_INDEX" voxcpm==2.0.3
+  rm -f "$TMP_REQ"
+fi
+echo "Python 依赖安装完成（优先使用 requirements.lock.txt 精确版本）"
+
+echo "==== [3/8] 模型权重（下载 + sha256 校验）===="
+"$PY" "$LT/tools/fetch_models.py" --models-dir "$MODELS_DIR"
+
+echo "==== [4/8] MediaMTX $MEDIAMTX_VERSION ===="
 cd "$STREAM"
-if [ ! -x ./mediamtx ]; then
-  wget -q https://github.com/bluenviron/mediamtx/releases/download/v1.11.3/mediamtx_v1.11.3_linux_amd64.tar.gz -O mediamtx.tar.gz
+if [ ! -x ./mediamtx ] || [ ! -f ./mediamtx.yml ]; then
+  curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/${MEDIAMTX_VERSION}/mediamtx_${MEDIAMTX_VERSION}_linux_amd64.tar.gz" -o mediamtx.tar.gz
+  echo "${MEDIAMTX_SHA256}  mediamtx.tar.gz" | sha256sum -c - || { echo "!! mediamtx 校验失败"; exit 1; }
   tar -xzf mediamtx.tar.gz mediamtx mediamtx.yml
   chmod +x mediamtx
 fi
-python3 - <<'EOF'
+"$PY" - <<'EOF'
 import re
 p = 'mediamtx.yml'
 s = open(p).read()
 cfg = {
-  'hls': 'yes',
-  'rtspAddress': ':8556',
-  'rtmpAddress': ':1936',
-  'hlsAddress': ':8891',
-  'webrtcAddress': ':8890',
-  'hlsVariant': 'lowLatency',
-  'hlsSegmentDuration': '1s',
-  'hlsPartDuration': '200ms',
+  'hls': 'yes', 'rtspAddress': ':8556', 'rtmpAddress': ':1936',
+  'hlsAddress': ':8891', 'webrtcAddress': ':8890',
+  'hlsVariant': 'lowLatency', 'hlsSegmentDuration': '1s', 'hlsPartDuration': '200ms',
 }
 for k, v in cfg.items():
-    s = re.sub(r'(?m)^#?\s*' + k + r':\s*.*$', f'{k}: {v}', s)
+    if re.search(r'(?m)^#?\s*' + k + r':', s):
+        s = re.sub(r'(?m)^#?\s*' + k + r':.*$', f'{k}: {v}', s)
+    else:
+        s += f'\n{k}: {v}\n'
 open(p, 'w').write(s)
 print('mediamtx.yml OK')
 EOF
-
-echo "==== [5/7] 补丁：WHIP 的 Content-Type 头 ===="
 cd "$LT"
-python3 - <<'EOF'
-p = 'server/rtc_manager.py'
-s = open(p).read()
-if 'application/sdp' in s:
-    print('already patched, skip')
-else:
-    old = 'data=pc.localDescription.sdp,'
-    new = 'data=pc.localDescription.sdp,\n                headers={"Content-Type": "application/sdp"},'
-    assert old in s, '未找到目标代码，请确认 LiveTalking 版本'
-    open(p, 'w').write(s.replace(old, new, 1))
-    print('PATCH OK')
+
+echo "==== [5/8] 生成网关 token（已有则保留）===="
+if [ ! -s "$TOKEN_FILE" ]; then
+  "$PY" -c "import secrets; open('$TOKEN_FILE','w').write(secrets.token_urlsafe(32))"
+  chmod 600 "$TOKEN_FILE"
+  echo "已生成新 token：$TOKEN_FILE"
+else
+  echo "沿用已有 token：$TOKEN_FILE"
+fi
+TOKEN="$(cat "$TOKEN_FILE")"
+
+echo "==== [6/8] supervisor 配置 ===="
+write_conf() {
+  local name="$1"
+  cat > "$CONF_DIR/$name.conf"
+  chmod 600 "$CONF_DIR/$name.conf"
+}
+
+write_conf lt-mediamtx <<EOF
+[program:lt-mediamtx]
+directory=$STREAM
+command=$STREAM/mediamtx $STREAM/mediamtx.yml
+environment=MTX_RTSPTRANSPORTS="tcp",MTX_WEBRTCADDITIONALHOSTS="127.0.0.1",MTX_RTMP="no",MTX_HLS="yes",MTX_SRT="no"
+priority=900
+autostart=true
+autorestart=true
+startsecs=2
+stopasgroup=true
+killasgroup=true
+stdout_logfile=$STREAM/mediamtx.log
+redirect_stderr=true
 EOF
 
-echo "==== [6/7] 写入 proxy.py（已含路径透传修复 + 低延迟）===="
-cat > "$LT/proxy.py" <<'PYEOF'
-from aiohttp import web, ClientSession, ClientTimeout
+write_conf lt-voice-service <<EOF
+[program:lt-voice-service]
+directory=$LT
+command=$PY -u -m server.voice_service
+environment=LIVE_GATEWAY_TOKEN="$TOKEN",LIVE_VOICE_MODEL="$MODELS_DIR/VoxCPM2",LIVE_VOICE_CACHE="$MODELS_DIR/hf_cache",LIVE_VOICE_DIR="$LT/data/cache/voices",LIVE_VOICE_HOST="127.0.0.1",LIVE_VOICE_PORT="8021"
+autostart=true
+autorestart=true
+startsecs=2
+stopasgroup=true
+killasgroup=true
+stdout_logfile=$LOG_DIR/lt-voice-service.log
+redirect_stderr=true
+EOF
 
-PLAYER = '''<!DOCTYPE html><html><head><meta charset="utf-8"><title>数字人直播间</title>
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
-<style>body{margin:0;background:#141414;color:#eee;font-family:sans-serif;text-align:center;padding-top:16px}
-video{width:640px;max-width:95vw;border-radius:12px;background:#000}
-.danmu{margin-top:10px}input{padding:10px;width:55%;font-size:14px;border-radius:8px;border:1px solid #444}
-button{padding:10px 18px;font-size:14px;border-radius:8px;border:0;background:#e91e63;color:#fff;margin-left:6px}</style></head>
-<body><h2>数字人直播间（HLS 拉流）</h2>
-<video id="v" autoplay controls muted></video>
-<div class="danmu">
-  <input id="t" placeholder="输入弹幕，数字人会开口回答（如：多少钱）">
-  <button onclick="send()">发送</button>
-</div>
-<p class="hint" style="color:#888;font-size:12px">HLS 延迟约 3~8 秒，发完弹幕稍等数字人回复</p>
-<script>
-const v=document.getElementById('v');
-const hls=new Hls({lowLatencyMode:true,backBufferLength:10,liveSyncDurationCount:1,maxLiveSyncPlaybackRate:2});
-hls.loadSource('/live/h264/index.m3u8');hls.attachMedia(v);
-hls.on(Hls.Events.MANIFEST_PARSED,()=>v.play());
-function send(){
-  const t=document.getElementById('t');
-  if(!t.value)return;
-  fetch('/human',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({sessionid:'0',text:t.value,type:'echo',interrupt:true})});
-  t.value='';
-}
-document.getElementById('t').addEventListener('keydown',e=>{if(e.key==='Enter')send()});
-</script></body></html>'''
+write_conf lt-test-avatar <<EOF
+[program:lt-test-avatar]
+directory=$LT
+command=$PY -u app.py --transport rtcpush --push_url http://127.0.0.1:8890/live/{shop_id}/whip --model wav2lip --avatar_id $DEFAULT_AVATAR --batch_size 2 --tts edgetts --REF_FILE $DEFAULT_REF --max_session 5 --listenport 8010
+environment=LIVE_GATEWAY_TOKEN="$TOKEN",LIVE_VOICE_SERVICE="http://127.0.0.1:8021",LIVE_S3FD_MODEL="$MODELS_DIR/s3fd.pth"
+autostart=true
+autorestart=true
+startsecs=2
+stopasgroup=true
+killasgroup=true
+stdout_logfile=$LOG_DIR/lt-test-avatar.log
+redirect_stderr=true
+EOF
 
-async def player(req):
-    return web.Response(text=PLAYER, content_type='text/html')
+write_conf lt-live-gateway <<EOF
+[program:lt-live-gateway]
+directory=$LT
+command=$PY -u -m server.live_gateway
+environment=LIVE_GATEWAY_TOKEN="$TOKEN"
+autostart=true
+autorestart=true
+startsecs=2
+stopasgroup=true
+killasgroup=true
+stdout_logfile=$LOG_DIR/lt-live-gateway.log
+redirect_stderr=true
+EOF
 
-async def stream(req):
-    url = 'http://127.0.0.1:8891' + req.rel_url.path_qs
-    async with ClientSession(timeout=ClientTimeout(total=None)) as s:
-        async with s.get(url) as r:
-            body = await r.read()
-            return web.Response(body=body, content_type=r.headers.get('Content-Type','application/octet-stream'))
+write_conf lt-hls-bridge <<EOF
+[program:lt-hls-bridge]
+directory=$LT
+command=$PY -u $LT/tools/hls_bridge.py
+environment=HLS_BRIDGE_SHOPS="${LT_HLS_SHOPS:-shop_a,shop_b,shop_c}",HLS_BRIDGE_RTSP_HOST="127.0.0.1:8556"
+autostart=true
+autorestart=true
+startsecs=3
+stopasgroup=true
+killasgroup=true
+stdout_logfile=$LOG_DIR/lt-hls-bridge.log
+redirect_stderr=true
+EOF
 
-async def human(req):
-    data = await req.json()
-    async with ClientSession() as s:
-        async with s.post('http://127.0.0.1:8010/human', json=data) as r:
-            return web.Response(text=await r.text())
+write_conf lt-multi-relay <<EOF
+[program:lt-multi-relay]
+directory=$LT
+command=$PY -u -m server.multi_relay_daemon --shops-config $LT/data/private/shops_relay.json --control-port 8030
+environment=LIVE_GATEWAY_TOKEN="$TOKEN"
+autostart=false
+autorestart=true
+startsecs=3
+stopasgroup=true
+killasgroup=true
+stdout_logfile=$LOG_DIR/lt-multi-relay.log
+redirect_stderr=true
+EOF
+echo "supervisor 配置已写入 $CONF_DIR"
 
-app = web.Application()
-app.router.add_get('/', player)
-app.router.add_get('/live/{path:.*}', stream)
-app.router.add_post('/human', human)
-web.run_app(app, port=8186)
-PYEOF
-echo "proxy.py OK"
+echo "==== [7/8] 依赖验收（类库 + 导入 + 模型 + ffmpeg + GPU）===="
+"$PY" "$LT/tools/verify_deps.py" --models-dir "$MODELS_DIR"
 
-echo "==== [7/7] 写入 start_live.sh 并启动验收 ===="
-cat > /opt/data/start_live.sh <<'SHEOF'
-#!/bin/bash
-cd /opt/data/stream
-nohup ./mediamtx mediamtx.yml > mediamtx.log 2>&1 &
-sleep 2
-
-cd /opt/data/LiveTalking
-nohup python app.py \
-  --transport rtcpush \
-  --push_url http://127.0.0.1:8890/live/stream/whip \
-  --model wav2lip \
-  --avatar_id wav2lip_avatar_glass_man \
-  --batch_size 8 \
-  --max_session 1 \
-  --listenport 8010 \
-  --tts edgetts \
-  --REF_FILE zh-CN-XiaoxiaoNeural \
-  > app.log 2>&1 &
-sleep 8
-
-nohup /usr/bin/ffmpeg -loglevel warning -rtsp_transport tcp -fflags nobuffer -flags low_delay \
-  -i rtsp://127.0.0.1:8556/live/stream \
-  -c:v libx264 -preset ultrafast -tune zerolatency -b:v 2500k -r 25 -g 25 -pix_fmt yuv420p \
-  -c:a aac -b:a 128k -ar 44100 -ac 2 \
-  -f flv rtmp://127.0.0.1:1936/live/h264 > ffmpeg.log 2>&1 &
-
-nohup python proxy.py > proxy.log 2>&1 &
-echo "OK: mediamtx / app.py / ffmpeg / proxy 全部拉起"
-SHEOF
-chmod +x /opt/data/start_live.sh
-
-pkill -f app.py 2>/dev/null || true
-pkill -f ffmpeg 2>/dev/null || true
-pkill -f proxy.py 2>/dev/null || true
-pkill -f mediamtx 2>/dev/null || true
+echo "==== [8/8] 启动与健康检查 ===="
+if [ "${LT_NO_RESTART:-0}" = "1" ]; then
+  echo "LT_NO_RESTART=1，跳过重启；新配置需手动 supervisorctl reread && supervisorctl update"
+  exit 0
+fi
+supervisorctl reread
+supervisorctl update
+supervisorctl restart lt-mediamtx lt-voice-service lt-live-gateway lt-test-avatar lt-hls-bridge || true
 sleep 3
-bash /opt/data/start_live.sh
-sleep 15
 
-echo "--- 进程（应恰好 4 行）---"
-ps aux | grep -E "mediamtx|app.py|ffmpeg|proxy.py" | grep -v grep
-echo "--- app 报错数（应 0）---"
-grep -c Traceback "$LT/app.log" || true
-echo "--- HLS 状态（应 200）---"
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8186/live/h264/index.m3u8
-echo "--- MediaMTX 发布状态 ---"
-tail -n 8 "$STREAM/mediamtx.log"
-
-echo "==== 完成 ===="
-echo "浏览器打开 8186 代理页根路径，Ctrl+F5 强刷即可看到画面"
+wait_http() {
+  local name="$1" url="$2" header="${3:-}" tries=40
+  local code=""
+  for _ in $(seq 1 "$tries"); do
+    if [ -n "$header" ]; then
+      code="$(curl -s -o /dev/null -w '%{http_code}' -H "$header" --max-time 5 "$url" || true)"
+    else
+      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" || true)"
+    fi
+    if [ "$code" = "200" ]; then echo "  [ok] $name ($url)"; return 0; fi
+    sleep 3
+  done
+  echo "  [!!] $name ($url) HTTP=$code（等待 $((tries * 3)) 秒仍未就绪）"
+  return 1
+}
+FAILED=0
+wait_http "编排网关" "http://127.0.0.1:8020/health" "X-Gateway-Token: $TOKEN" || FAILED=1
+wait_http "音色服务" "http://127.0.0.1:8021/health" "X-Gateway-Token: $TOKEN" || FAILED=1
+wait_http "数字人进程" "http://127.0.0.1:8010/index.html" || FAILED=1
+[ "$FAILED" = "0" ] && echo "==== 部署完成，全部服务在线 ====" || { echo "!! 有服务未就绪，请查看 $LOG_DIR 与 supervisorctl status"; exit 1; }
+echo "注意：音色服务首次加载 VoxCPM2 需约 3 分钟，期间 /health 返回 loading=true，随后自动就绪。"
+echo "编排网关地址：http://127.0.0.1:8020（跨机用 ssh -N -L 18020:127.0.0.1:8020 <host>）"
+echo "token 文件：$TOKEN_FILE"

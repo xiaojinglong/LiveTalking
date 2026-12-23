@@ -32,7 +32,9 @@ from utils.logger import logger
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,60}")
 TOKEN = os.environ.get("LIVE_VOICE_TOKEN") or os.environ.get("LIVE_GATEWAY_TOKEN", "")
 VOICE_ROOT = Path(os.environ.get("LIVE_VOICE_DIR", "./data/cache/voices")).resolve()
-MODEL_ID = os.environ.get("LIVE_VOICE_MODEL", "openbmb/VoxCPM2")
+# 默认使用项目内预置模型（由 tools/fetch_models.py 下载并校验 sha256），
+# 离线可用；只有显式设置为 HF 仓库 ID 时才需要联网。
+MODEL_ID = os.environ.get("LIVE_VOICE_MODEL", "./models/VoxCPM2")
 MODEL_CACHE = os.environ.get("LIVE_VOICE_CACHE", "./models/hf_cache")
 SAMPLE_RATE = int(os.environ.get("LIVE_VOICE_SR", "16000"))
 MAX_TEXT = int(os.environ.get("LIVE_VOICE_MAX_TEXT", "400"))

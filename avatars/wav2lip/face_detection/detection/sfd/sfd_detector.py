@@ -13,15 +13,37 @@ models_urls = {
 }
 
 
+def _resolve_s3fd_path():
+    env = os.environ.get('LIVE_S3FD_MODEL', '').strip()
+    if env and os.path.isfile(env):
+        return env
+    here = os.path.dirname(os.path.abspath(__file__))
+    project_root = os.path.abspath(os.path.join(here, '..', '..', '..', '..', '..'))
+    for cand in (
+        os.path.join(project_root, 'models', 's3fd.pth'),
+        os.path.join(here, 's3fd.pth'),
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
 class SFDDetector(FaceDetector):
-    def __init__(self, device, path_to_detector=os.path.join(os.path.dirname(os.path.abspath(__file__)), 's3fd.pth'), verbose=False):
+    def __init__(self, device, path_to_detector=None, verbose=False):
         super(SFDDetector, self).__init__(device, verbose)
 
-        # Initialise the face detector
-        if not os.path.isfile(path_to_detector):
+        # 权重查找顺序：显式路径 > 环境变量 > 项目 models/s3fd.pth > 同目录 > 联网下载
+        # 部署脚本（tools/fetch_models.py）会把 s3fd.pth 预置到 models/ 并校验 sha256，
+        # 正常情况下不会触发在线下载。
+        path_to_detector = path_to_detector or _resolve_s3fd_path()
+        if not path_to_detector or not os.path.isfile(path_to_detector):
+            print('[sfd] WARNING: s3fd.pth not found, downloading from network: ' + models_urls['s3fd'])
             model_weights = load_url(models_urls['s3fd'])
         else:
-            model_weights = torch.load(path_to_detector)
+            try:
+                model_weights = torch.load(path_to_detector, map_location='cpu', weights_only=True)
+            except TypeError:
+                model_weights = torch.load(path_to_detector, map_location='cpu')
 
         self.face_detector = s3fd()
         self.face_detector.load_state_dict(model_weights)

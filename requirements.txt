@@ -1,58 +1,63 @@
-python-dotenv
-pyyaml
-#torch-ema
-##ninja
-#trimesh
-#opencv-python
-#tensorboardX
-numpy 
-#pandas
-tqdm
-#matplotlib
-#PyMCubes
-#rich
-#dearpygui
-#packaging
-scipy
-#scikit-learn
+# LiveTalking 运行时强依赖清单（精确版本）
+#
+# 目标：全新机器上 `pip install -r requirements.txt` 一次装齐，
+#       避免运行到某个功能（素材生成 / 声音克隆 / 推流）时才缺包。
+# 环境基线：Python 3.12 + NVIDIA CUDA 12.8（PyPI 的 torch 2.8.0 wheel 即 cu128 构建）
+# 完整传递依赖快照见 requirements.lock.txt（由部署脚本/验收脚本共同校验）
+# 国内加速：pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
 
-#face_alignment
-#python_speech_features
-##numba
-resampy
-#pyaudio
+# ---- 深度学习运行时 ----
+torch==2.8.0
+torchvision==0.23.0
+torchaudio==2.8.0
+triton==3.4.0
+numpy==2.1.2
+scipy==1.18.1
+einops==0.8.2
+safetensors==0.8.0
+tokenizers==0.23.3
+huggingface_hub==2.6.0
+transformers==5.26.0
+diffusers==0.43.0
+accelerate==1.16.0
+
+# ---- 视频 / 音频 / 图像处理 ----
+opencv-python-headless==5.1.0.95
+pillow==11.0.0
+av==19.0.2
 soundfile==0.12.1
-einops
-#configargparse
+resampy==0.4.3
+librosa==1.0.1
+soxr==1.2.0
 
-#lpips==0.1.3
-#imageio-ffmpeg
-
-transformers #==4.46.2
-edge_tts
-flask
-#flask_sockets
-opencv-python-headless
-aiortc
-aiohttp_cors
-
-#ffmpeg-python
-#omegaconf
-diffusers
-accelerate
-
-librosa
-openai
-#websocket-client
+# ---- 实时通信 / Web 服务 ----
+aiortc==1.17.2
+aiohttp==3.14.5
+aiohttp-cors==0.8.1
 websockets==12.0
-dashscope
-#gradio_client
-#azure-cognitiveservices-speech
+flask==3.1.3
+pyyaml==6.0.4
+python-dotenv==1.2.4
+tqdm==4.70.1
+requests==2.34.2
 
-#typeguard==2.13.3
-#onnxruntime-gpu
+# ---- 语音合成 / 大模型客户端 ----
+edge-tts==7.4.2
+openai==3.65.0
+dashscope==2.1.5
 
-# Local ASR server (SenseVoice/FunASR) — Issue #604
-# Optional: remove these lines if you don't need local ASR
-#funasr
-#modelscope
+# ---- 声音克隆（VoxCPM2 常驻服务 lt-voice-service）----
+# voxcpm 自身声明了 gradio / funasr / datasets，运行时并不需要；
+# 部署脚本会用 `pip install --no-deps voxcpm==2.0.3` 安装它，
+# 再安装下面这批它实际 import 的依赖，避免拉入无关的大包。
+voxcpm==2.0.3
+addict==2.4.0
+argbind==0.3.9
+inflect==7.6.0
+matplotlib==3.11.2
+simplejson==4.3.0
+sortedcontainers==2.4.0
+spaces==0.53.0
+modelscope==1.40.3
+pydantic==2.14.4
+wetext==0.2.1
