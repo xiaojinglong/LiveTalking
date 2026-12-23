@@ -237,13 +237,16 @@ class Orchestrator:
         attempts = max(1, self.args.speak_attempts)
         for attempt in range(1, attempts + 1):
             rid = request_id if attempt == 1 else str(uuid.uuid4())
-            ok = await self.post({
+            payload = {
                 "sessionid": self.args.session,
                 "text": text,
                 "type": "echo",
                 "interrupt": False,
                 "request_id": rid,
-            })
+            }
+            if getattr(self.args, "voice", ""):
+                payload["tts"] = {"ref_file": self.args.voice}
+            ok = await self.post(payload)
             if not ok:
                 return False
             ev = await self.bus.wait_for(rid, {"end"}, timeout)
@@ -340,6 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-timeout", type=float, default=18.0, help="单句最短等待秒数")
     p.add_argument("--extra-timeout", type=float, default=10.0, help="按句长追加的等待秒数")
     p.add_argument("--speak-attempts", type=int, default=2, help="单句缺失 end 时的尝试次数")
+    p.add_argument("--voice", default="", help="可选：本店 EdgeTTS 音色，如 en-US-AriaNeural")
     return p
 
 

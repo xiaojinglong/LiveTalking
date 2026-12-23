@@ -89,6 +89,11 @@ def load_avatar(avatar_id):
 
     return frame_list_cycle,face_list_cycle,coord_list_cycle
 
+@lru_cache(maxsize=8)
+def load_action_avatar(avatar_id):
+    """多个店铺会话共用同一套动作包时只加载一份帧到内存（帧数据只读复用）。"""
+    return load_avatar(avatar_id)
+
 @torch.no_grad()
 def warm_up(batch_size,model,modelres):
     # 预热函数
@@ -141,34 +146,57 @@ class LipReal(BaseAvatar):
 
         self.product_frames = None
         self.product_bounds = None
-        action_avatar = os.environ.get('PRODUCT1_VERIFIED_ACTION_AVATAR')
-        if action_avatar and action_avatar == os.environ.get('PRODUCT_ACTION_AVATAR') and action_avatar != 'wav2lip_product1_action':
-            self.product_frames = load_avatar(action_avatar)
+        self.lower_start = 0
+        # 动作包来源优先级：每店会话配置 opt.action_pack > 进程环境变量（单店兼容）。
+        if hasattr(self.opt, 'action_pack'):
+            pack = self.opt.action_pack
+            if isinstance(pack, dict) and pack.get('avatar'):
+                action_avatar = pack['avatar']
+                bounds_raw = pack.get('bounds')
+                if isinstance(bounds_raw, (list, tuple)):
+                    bounds_raw = ','.join(str(x) for x in bounds_raw)
+                lower_raw = pack.get('lower_start')
+                step_raw = pack.get('step')
+            else:
+                action_avatar = None
+                bounds_raw, lower_raw, step_raw = '', None, None
+        else:
+            env_avatar = os.environ.get('PRODUCT1_VERIFIED_ACTION_AVATAR')
+            if (env_avatar and env_avatar == os.environ.get('PRODUCT_ACTION_AVATAR')
+                    and env_avatar != 'wav2lip_product1_action'):
+                action_avatar = env_avatar
+            else:
+                action_avatar = None
+            bounds_raw = os.environ.get('PRODUCT1_ACTION_BOUNDS', '')
+            lower_raw = os.environ.get('PRODUCT1_ACTION_LOWER_START')
+            step_raw = os.environ.get('PRODUCT_ACTION_STEP')
+
+        if action_avatar:
+            self.product_frames = load_action_avatar(action_avatar)
             sizes = tuple(map(len, self.product_frames))
             if len(set(sizes)) != 1 or not sizes[0]:
                 raise ValueError(f'Invalid product action frame counts: {sizes}')
             try:
-                start, hold_start, hold_end, end = map(
-                    int, os.environ.get('PRODUCT1_ACTION_BOUNDS', '').split(','))
+                start, hold_start, hold_end, end = map(int, str(bounds_raw).split(','))
             except ValueError:
-                raise ValueError('Set PRODUCT1_ACTION_BOUNDS=start,hold_start,hold_end,end') from None
+                raise ValueError('Set action_pack.bounds=start,hold_start,hold_end,end') from None
             if not 0 <= start < hold_start < hold_end < end < sizes[0]:
                 raise ValueError('Product action bounds must increase and fit the action frames')
             self.product_bounds = start, hold_start, hold_end, end
             # 放下动作的固定起点帧：持握往返结束后，放下从这一帧开始播到 end，
             # 避免从持握区间任意位置一路走回去导致放下时长时快时慢。
             try:
-                self.lower_start = int(os.environ.get('PRODUCT1_ACTION_LOWER_START', hold_end))
+                self.lower_start = int(lower_raw) if lower_raw is not None else hold_end
             except (TypeError, ValueError):
                 self.lower_start = hold_end
             if not hold_end <= self.lower_start < end:
-                raise ValueError('PRODUCT1_ACTION_LOWER_START must be within [hold_end, end)')
+                raise ValueError('action_pack.lower_start must be within [hold_end, end)')
             if self.product_frames[0][0].shape != self.frame_list_cycle[0].shape:
                 raise ValueError('Product action and main avatar video sizes must match')
             if self.product_frames[1][0].shape != self.face_list_cycle[0].shape:
                 raise ValueError('Product action and main avatar face sizes must match')
-        else:
-            self.lower_start = 0
+            logger.info('session=%s action pack loaded: %s bounds=%s lower_start=%s',
+                        self.sessionid, action_avatar, self.product_bounds, self.lower_start)
         self.product_pos = 0
         self.product_phase = None
         self.product_direction = 1
@@ -176,7 +204,7 @@ class LipReal(BaseAvatar):
         # 静音期间动作帧按输出帧率（25fps）实时推进：step=1 即保持素材原始速度，
         # 避免加速跳帧造成的手部抖动；端点钳制保证仍落在拿稳/放下的真实帧上。
         try:
-            self.action_step = max(1, int(os.environ.get('PRODUCT_ACTION_STEP', '1')))
+            self.action_step = max(1, int(step_raw if step_raw is not None else 1))
         except (TypeError, ValueError):
             self.action_step = 1
         # 切镜时（待机↔动作、持握↔放下、放下↔待机）在输出端做几帧交叉淡化，

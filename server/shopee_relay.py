@@ -77,11 +77,11 @@ def parse_destination(payload, *, session_id, allowed_statuses, allow_production
     return Destination(actual_id, ingest.rstrip('/'), key)
 
 
-def build_command(destination, ffmpeg='ffmpeg'):
+def build_command(destination, ffmpeg='ffmpeg', source=SOURCE):
     return [
         ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'quiet',
         '-progress', 'pipe:1', '-stats_period', '5',
-        '-rtsp_transport', 'tcp', '-i', SOURCE,
+        '-rtsp_transport', 'tcp', '-i', source,
         '-map', '0:v:0', '-map', '0:a:0',
         '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
         '-pix_fmt', 'yuv420p', '-r', '25', '-g', '50', '-bf', '0',
@@ -102,6 +102,7 @@ def main(argv=None):
     parser.add_argument('--domain-id', type=int)
     parser.add_argument('--allow-production', action='store_true')
     parser.add_argument('--ffmpeg', default='ffmpeg')
+    parser.add_argument('--source', default=SOURCE, help='Local RTSP source for this shop')
     parser.add_argument('--start', action='store_true', help='Actually publish; defaults to validation only')
     args = parser.parse_args(argv)
     try:
@@ -130,7 +131,7 @@ def main(argv=None):
 
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        child = subprocess.Popen(build_command(dest, args.ffmpeg), stdin=subprocess.DEVNULL,
+        child = subprocess.Popen(build_command(dest, args.ffmpeg, args.source), stdin=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, shell=False,
                                  env={k: v for k, v in os.environ.items() if k != 'FFREPORT'})
         print(f'Shopee session {dest.session_id}: relay process started', flush=True)

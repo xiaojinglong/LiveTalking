@@ -178,10 +178,10 @@ class RTCManager:
             headers={"X-Session-ID": sessionid},
         )
 
-    async def handle_rtcpush(self, push_url, sessionid: str):
-        """RTCPush 模式：主动推流"""
+    async def handle_rtcpush(self, push_url, sessionid: str, params: dict | None = None):
+        """RTCPush 模式：主动推流；params 可携带每店独立的形象/动作包/音色配置"""
         import aiohttp
-        await session_manager.create_session({}, sessionid)
+        await session_manager.create_session(params or {}, sessionid)
         avatar_session = session_manager.get_session(sessionid)
 
         pc = RTCPeerConnection()

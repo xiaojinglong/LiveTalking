@@ -67,6 +67,47 @@ global_avatars = {} # avatar_id: payload
 # rtc_manager replaces the old pcs set and duplicate offer handlers.
 rtc_manager = None
 
+def load_shop_configs() -> dict:
+    """读取每店独立的会话配置（形象、动作包、音色），不落库、不含凭据。
+
+    支持 LIVE_SHOP_CONFIG_FILE（私有 JSON 路径）或 LIVE_SHOP_CONFIG（JSON 字符串）。
+    格式: {"shop_a": {"avatar": "avatar_id", "custom_config": {"action_pack": {...}},
+                      "refaudio": "en-US-AriaNeural", ...}}
+    """
+    raw = ''
+    cfg_file = os.environ.get('LIVE_SHOP_CONFIG_FILE', '')
+    if cfg_file:
+        if os.path.isfile(cfg_file):
+            with open(cfg_file, encoding='utf-8') as fh:
+                raw = fh.read()
+        else:
+            logger.warning('LIVE_SHOP_CONFIG_FILE not found: %s', cfg_file)
+    elif os.environ.get('LIVE_SHOP_CONFIG'):
+        raw = os.environ['LIVE_SHOP_CONFIG']
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except Exception:
+        logger.exception('Invalid LIVE_SHOP_CONFIG')
+        return {}
+    if not isinstance(data, dict):
+        logger.warning('LIVE_SHOP_CONFIG must be an object')
+        return {}
+    out = {}
+    for shop_id, cfg in data.items():
+        if not isinstance(cfg, dict):
+            continue
+        item = dict(cfg)
+        cc = item.get('custom_config')
+        if isinstance(cc, (dict, list)):
+            item['custom_config'] = json.dumps(cc)
+        if 'action_pack' not in item:
+            item['action_pack'] = cc.get('action_pack') if isinstance(cc, dict) else None
+        out[str(shop_id)] = item
+    return out
+
+
 def randN(N)->int:
     '''生成长度为 N的随机数 '''
     min = pow(10, N - 1)
@@ -95,6 +136,10 @@ def build_avatar_session(sessionid:str, params:dict)->BaseAvatar:
     custom_config=params.get('custom_config','') #动作编排配置
     if custom_config:
         opt_this.customopt = json.loads(custom_config)
+    # 每店独立的商品动作包配置（不复用开源 customopt 的 imgpath 结构）
+    # params 显式给出 action_pack（包括 null 表示禁用）时，不再回退全局环境变量。
+    if 'action_pack' in params:
+        opt_this.action_pack = params['action_pack']
 
     avatar_session = registry.create("avatar", opt.model, opt=opt_this, model=model, avatar=avatar_this)
     return avatar_session
@@ -213,11 +258,26 @@ def main():
         site = web.TCPSite(runner, os.getenv('LIVE_APP_BIND', '0.0.0.0'), opt.listenport)
         loop.run_until_complete(site.start())
         if opt.transport=='rtcpush':
-            for k in range(opt.max_session):
-                push_url = opt.push_url
-                if k!=0:
-                    push_url = opt.push_url+str(k)
-                loop.run_until_complete(rtc_manager.handle_rtcpush(push_url, str(k)))
+            # 单进程多店铺：LIVE_SHOP_IDS 指定要同时拉起的店铺会话列表，
+            # 每个 shop_id 对应一条独立 WHIP 路径 live/{shop_id}，共用一份进程级模型。
+            shop_ids = [s.strip() for s in os.environ.get('LIVE_SHOP_IDS', '').split(',')
+                        if s.strip() and re.fullmatch(r'[A-Za-z0-9_-]{1,40}', s.strip())]
+            if not shop_ids:
+                shop_ids = [str(k) for k in range(opt.max_session)]
+            shop_ids = shop_ids[:opt.max_session]
+            tpl = os.environ.get('LIVE_PUSH_URL_TEMPLATE') or opt.push_url
+            shop_configs = load_shop_configs()
+            for shop_id in shop_ids:
+                if '{shop_id}' in tpl:
+                    push_url = tpl.replace('{shop_id}', shop_id)
+                elif shop_id == shop_ids[0]:
+                    push_url = tpl
+                else:
+                    push_url = tpl + shop_id
+                params = shop_configs.get(shop_id, {})
+                logger.info('rtcpush shop_id=%s -> %s', shop_id, push_url)
+                loop.run_until_complete(
+                    rtc_manager.handle_rtcpush(push_url, shop_id, params=params))
         loop.run_forever()    
     #Thread(target=run_server, args=(web.AppRunner(appasync),)).start()
     run_server(web.AppRunner(appasync))
