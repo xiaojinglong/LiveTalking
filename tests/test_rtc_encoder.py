@@ -30,6 +30,11 @@ class RtcEncoderTest(unittest.TestCase):
         self.assertTrue(all(p for p in payloads))
         self.assertEqual(timestamp, 0)
 
+    def test_auto_tuning_scales_with_resolution(self):
+        self.assertEqual(enc.auto_tuning(544, 960), (-3, 2))
+        self.assertEqual(enc.auto_tuning(720, 1280), (-4, 2))
+        self.assertEqual(enc.auto_tuning(1080, 1920), (-6, 3))
+
     def test_install_swaps_only_vp8_encoder(self):
         from aiortc import rtcrtpsender
 

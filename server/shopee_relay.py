@@ -31,7 +31,9 @@ def _env(name: str, default: str) -> str:
 VIDEO_BITRATE = _env('LIVE_RELAY_VIDEO_BITRATE', '6000k')
 VIDEO_MAXRATE = _env('LIVE_RELAY_VIDEO_MAXRATE', VIDEO_BITRATE)
 VIDEO_BUFSIZE = _env('LIVE_RELAY_VIDEO_BUFSIZE', '12000k')
-VIDEO_PRESET = _env('LIVE_RELAY_VIDEO_PRESET', 'faster')
+# faster 画质略优，但 3 店并发 1080p 时 CPU 会吃紧；默认 veryfast 在 6 Mbps 下
+# 画质差距很小，单店/弱网要求更高压缩率时可设 LIVE_RELAY_VIDEO_PRESET=faster。
+VIDEO_PRESET = _env('LIVE_RELAY_VIDEO_PRESET', 'veryfast')
 
 
 @dataclass(frozen=True)

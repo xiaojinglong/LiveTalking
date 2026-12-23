@@ -46,7 +46,7 @@ class ShopeeRelayTest(unittest.TestCase):
 
     def test_command_encodes_hd_bitrate_and_preset(self):
         argv = relay.build_command(self.parse(payload()))
-        self.assertEqual(argv[argv.index('-preset') + 1], 'faster')
+        self.assertEqual(argv[argv.index('-preset') + 1], 'veryfast')
         self.assertEqual(argv[argv.index('-b:v') + 1], '6000k')
         self.assertEqual(argv[argv.index('-maxrate') + 1], '6000k')
         self.assertEqual(argv[argv.index('-bufsize') + 1], '12000k')

@@ -199,7 +199,7 @@ curl -s -H "X-Gateway-Token: <TOKEN>" \
 
 执行端推 Shopee 的链路是：`数字人引擎(BGR 帧) → 本地 WHIP/VP8 → MediaMTX → ffmpeg(libx264) → Shopee RTMP`。默认参数已按高清调好：
 - WHIP 中间流：VP8 上限 8 Mbps，关闭降噪与静态块丢弃（aiortc 原始默认只有 500 kbps，还强制抹平背景/皮肤纹理，进入转推前画面就已经糊）；
-- Shopee 出流：libx264 6 Mbps CBR、`preset=faster`、GOP 50、无 B 帧；
+- Shopee 出流：libx264 6 Mbps CBR、`preset=veryfast`、GOP 50、无 B 帧；
 - 预览转码：HLS bridge 4 Mbps、FLV 预览 3 Mbps。
 
 **码率只能保住细节，不能凭空生成细节，要真正高清，素材本身必须高清**：
@@ -211,16 +211,17 @@ curl -s -H "X-Gateway-Token: <TOKEN>" \
 
 - 旧 544×960 素材仍能播（链路码率提升后色块/涂抹感会明显减少），但放大后依然偏软；编排端按 1080×1920 重新生成并上传形象包与动作包，再在 `POST /v1/shops` 的 `start`/`update` 里换成新 `asset_id` 即生效，执行端无需重启。
 - 内存：1080×1920 每帧约 6.2 MB，5 秒 idle（125 帧）≈ 0.8 GB，15 秒动作包（375 帧）≈ 2.3 GB。`/v1/assets/build` 默认单套内存上限 `LIVE_ASSET_MAX_MB=3072`（约 19 秒 1080p 动作包），超限任务直接失败并提示截短或改用 720×1280；多店建议共用同一套形象/动作包（帧只读共享），动作包缓存默认 `LIVE_AVATAR_CACHE=4` 套。
+- **并发与 CPU**（14 核执行端实测估算）：544×960 单路约 1.7 核、720×1280 单路约 2.5 核、1080×1920 单路约 3.4 核（含 WHIP 编码 + 转推编码 + 预览转码）。因此 **3 店并发建议 720×1280**；**1080×1920 建议单店或双店**，若必须 3 店全 1080p，可降低 `HLS_BRIDGE_VIDEO_BITRATE=2500k` 或减少预览路数，并接受更高 CPU 占用（掉帧时先看日志 `actual avg final fps` 是否低于 25）。
 - 构建结果 `result` 与 `quality` 新增 `hd_ready` 字段（短边 ≥720 且长边 ≥1280 为 `true`），编排端可据此判断素材是否达到高清档。
 - 可调环境变量（不设即用默认值，写在对应 supervisor 配置的 `environment` 里）：
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `LIVE_RTC_VP8_BITRATE` | `8000000` | WHIP 中间流码率上限（bps）；3 店并发 1080p 且 CPU 吃紧时可降到 `5000000` |
-| `LIVE_RTC_VP8_CPU_USED` | `-4` | libvpx 速度/质量档：越大越快越省 CPU（如 `-2`），越小越慢但保留更多细节（`-6` 最快但略糊） |
-| `LIVE_RTC_VP8_THREADS` | `2` | 单路 VP8 编码线程数 |
+| `LIVE_RTC_VP8_BITRATE` | `8000000` | WHIP 中间流码率上限（bps） |
+| `LIVE_RTC_VP8_CPU_USED` | 自动 | libvpx 速度/质量档：不设时按分辨率自动选（≤544×960 用 `-3`，720×1280 用 `-4`，1080×1920 用 `-6`，保证单路实时 ≥25fps）；显式设值则全部尺寸固定使用该档 |
+| `LIVE_RTC_VP8_THREADS` | 自动 | 单路 VP8 线程数：不设时 544p/720p 为 2、1080p 为 3 |
 | `LIVE_RTC_VP8_ENABLED` | `1` | 设 `0` 退回 aiortc 原始低码率编码器 |
-| `LIVE_RELAY_VIDEO_BITRATE` / `_MAXRATE` / `_BUFSIZE` / `_PRESET` | `6000k` / 同码率 / `12000k` / `faster` | Shopee 推流编码；弱网或平台限码率时可降 `3500k` |
+| `LIVE_RELAY_VIDEO_BITRATE` / `_MAXRATE` / `_BUFSIZE` / `_PRESET` | `6000k` / 同码率 / `12000k` / `veryfast` | Shopee 推流编码；弱网或平台限码率时可降 `3500k`，单店追求压缩率可设 `faster` |
 | `HLS_BRIDGE_VIDEO_BITRATE` / `HLS_BRIDGE_VIDEO_PRESET` | `4000k` / `veryfast` | 预览 HLS 转码质量 |
 | `FLV_BITRATE` / `FLV_PRESET` | `3000k` / `veryfast` | FLV 预览质量（SSH 隧道带宽紧时可降 `1500k`） |
 | `LIVE_ASSET_MAX_MB` | `3072` | 单套素材内存上限（MB） |

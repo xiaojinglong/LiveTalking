@@ -6,8 +6,9 @@ aiortc 默认 VP8 编码器是按浏览器通话调好的：默认 500 kbps、�
 
 这里替换 aiortc 的 VP8 编码器，只改码率与 libvpx 质量参数，不改 RTP 打包方式：
   - LIVE_RTC_VP8_BITRATE          目标码率 bps，默认 8000000（8 Mbps）
-  - LIVE_RTC_VP8_CPU_USED         libvpx cpu-used -16..16，默认 -4（越大越快）
-  - LIVE_RTC_VP8_THREADS          单路编码线程数，默认 2
+  - LIVE_RTC_VP8_CPU_USED         libvpx cpu-used -16..16；不设时按分辨率自动选档：
+                                    ≤544×960 → -3，720×1280 → -4，1080×1920 → -6
+  - LIVE_RTC_VP8_THREADS          单路编码线程数；不设时自动 2 / 2 / 3
   - LIVE_RTC_VP8_NOISE_SENSITIVITY 降噪 0..6，默认 0（关闭，保留纹理）
   - LIVE_RTC_VP8_STATIC_THRESH    静态块丢弃阈值，默认 0（关闭）
   - LIVE_RTC_VP8_QMIN             rc_min_quantizer，默认 2
@@ -31,7 +32,7 @@ from utils.logger import logger
 _installed = False
 
 
-def _env_int(name: str, default: int) -> int:
+def _env_int(name: str, default: int | None = None) -> int | None:
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default
@@ -43,14 +44,26 @@ def _env_int(name: str, default: int) -> int:
 
 
 def _settings() -> dict:
+    cpu_used = _env_int("LIVE_RTC_VP8_CPU_USED")
+    threads = _env_int("LIVE_RTC_VP8_THREADS")
     return {
         "bitrate": max(250_000, _env_int("LIVE_RTC_VP8_BITRATE", 8_000_000)),
-        "cpu_used": max(-16, min(16, _env_int("LIVE_RTC_VP8_CPU_USED", -4))),
-        "threads": max(1, min(16, _env_int("LIVE_RTC_VP8_THREADS", 2))),
+        "cpu_used": None if cpu_used is None else max(-16, min(16, cpu_used)),
+        "threads": None if threads is None else max(1, min(16, threads)),
         "noise_sensitivity": max(0, min(6, _env_int("LIVE_RTC_VP8_NOISE_SENSITIVITY", 0))),
         "static_thresh": max(0, _env_int("LIVE_RTC_VP8_STATIC_THRESH", 0)),
         "qmin": max(0, min(63, _env_int("LIVE_RTC_VP8_QMIN", 2))),
     }
+
+
+def auto_tuning(width: int, height: int) -> tuple[int, int]:
+    """按分辨率自动选 (cpu_used, threads)：高清越大越取快档，保证单路实时 ≥25fps。"""
+    pixels = width * height
+    if pixels <= 700_000:      # 544×960 及以下
+        return -3, 2
+    if pixels <= 1_200_000:    # 720×1280
+        return -4, 2
+    return -6, 3               # 1080×1920 及以上
 
 
 class QualityVp8Encoder(Vp8Encoder):
@@ -91,6 +104,9 @@ class QualityVp8Encoder(Vp8Encoder):
 
         if self.codec is None:
             cfg = self._cfg
+            auto_cpu, auto_threads = auto_tuning(frame.width, frame.height)
+            cpu_used = auto_cpu if cfg["cpu_used"] is None else cfg["cpu_used"]
+            threads = auto_threads if cfg["threads"] is None else cfg["threads"]
             self.codec = av.CodecContext.create("libvpx", "w")
             self.codec.width = frame.width
             self.codec.height = frame.height
@@ -102,7 +118,7 @@ class QualityVp8Encoder(Vp8Encoder):
             self.codec.options = {
                 # FFmpeg 的 libvpx 用 rc_buf_sz = bufsize * 1000 / bit_rate 计算缓冲区
                 "bufsize": str(bitrate),
-                "cpu-used": str(cfg["cpu_used"]),
+                "cpu-used": str(cpu_used),
                 "deadline": "realtime",
                 "lag-in-frames": "0",
                 "minrate": str(bitrate),
@@ -113,7 +129,7 @@ class QualityVp8Encoder(Vp8Encoder):
                 "static-thresh": str(cfg["static_thresh"]),
                 "undershoot-pct": "100",
             }
-            self.codec.thread_count = cfg["threads"]
+            self.codec.thread_count = threads
 
         data = b""
         for package in self.codec.encode(frame):
@@ -146,7 +162,7 @@ def install() -> None:
     _installed = True
     cfg = _settings()
     logger.info(
-        "RTC VP8 encoder: bitrate=%d bps cpu_used=%d threads=%d noise=%d static_thresh=%d",
-        cfg["bitrate"], cfg["cpu_used"], cfg["threads"],
+        "RTC VP8 encoder: bitrate=%d bps cpu_used=%s threads=%s noise=%d static_thresh=%d (auto by resolution)",
+        cfg["bitrate"], cfg["cpu_used"] or "auto", cfg["threads"] or "auto",
         cfg["noise_sensitivity"], cfg["static_thresh"],
     )
