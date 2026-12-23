@@ -22,7 +22,10 @@
 | GET | `/health` | 健康检查、当前纳管店铺 |
 | POST | `/v1/shops` | `start` / `stop` / `update` / `list` |
 | POST | `/v1/command` | `speak` / `action` / `interrupt` |
-| POST | `/v1/assets` | 形象/动作包同步（https 签名 URL + sha256） |
+| POST | `/v1/assets` | 形象/动作包同步（https 签名 URL + sha256，已打好包时用） |
+| POST | `/v1/assets/build` | **上传原始 MP4 → 执行端生成素材包**（异步任务，推荐） |
+| POST | `/v1/assets/jobs` | 查询素材生成任务（`get` / `list`），也可 `GET /v1/assets/jobs/{job_id}` |
+| GET | `/v1/assets/contact/{asset_id}` | 获取带帧号的抽帧联系表（标定动作帧号用） |
 | GET | `/v1/events` | 事件 SSE（可选 `?shop_id=`） |
 
 响应统一为 `{"code": 0, "msg": "ok", "data": ...}`；错误为 HTTP 4xx/5xx + `{"code": -1, "msg": "..."}`。
@@ -110,6 +113,49 @@
 - zip 内容须包含 `coords.pkl`、`full_imgs/`、`face_imgs/`（两目录帧数一致；帧文件名按数字排序）；支持包内多一层目录。
 - 执行端下载后校验 sha256、防路径穿越、校验帧数，再缓存到 `data/cache/avatars/<asset_id>`；缓存淘汰 LRU（默认保留 8 套）。
 - 同步成功后即可在 `start` / `update` 中把 `asset_id` 作为 `avatar`（或 `action_pack.avatar`）使用。
+
+### 2.6 素材生成接口（编排端只录视频，不碰内部格式）
+
+编排端**无需自己拆帧、算人脸坐标或打 zip**：把原始 MP4 推给执行端，执行端按与 `genavatar.py` 完全一致的格式生成 `full_imgs/` + `face_imgs/` + `coords.pkl`，校验后直接放进素材缓存，生成成功即可用 `asset_id` 开播。
+
+**方式 A：multipart 直接上传（最省事）**
+
+```bash
+curl -X POST http://127.0.0.1:18020/v1/assets/build \
+  -H "X-Gateway-Token: <TOKEN>" \
+  -F "asset_id=host_a_action_sku01" \
+  -F "kind=action_pack" \
+  -F "base_avatar=host_a_idle" \
+  -F "video=@action_sku01.mp4"
+```
+
+**方式 B：JSON + https 签名 URL（大文件走对象存储，不占网关带宽）**
+
+```json
+{"asset_id":"host_a_idle","kind":"avatar",
+ "url":"https://cdn.example.com/host_a_idle.mp4?sign=...","sha256":"<64位十六进制>",
+ "img_size":256,"pads":[0,10,0,0],"sample_step":1}
+```
+
+返回一个异步任务（`202`）：`{"code":0,"data":{"job_id":"build_xxxx","status":"queued",...}}`。轮询结果：
+
+```bash
+curl -s -H "X-Gateway-Token: <TOKEN>" \
+  -X POST http://127.0.0.1:18020/v1/assets/jobs \
+  -d '{"action":"get","job_id":"build_xxxx"}'
+# 或 GET /v1/assets/jobs/build_xxxx，list 用 {"action":"list","limit":20}
+```
+
+`status` 为 `queued` / `running` / `done` / `failed`，`done` 时 `result` 含 `frames`、`width`、`height`、`missing_face_frames`、`contact_sheet_url`、`contact_step`。生成任务**串行执行**，避免人脸检测抢占直播 GPU；上传/下载视频 ≤ 300MB、最多 2000 帧，临时文件用完即删。
+
+**质量校验与动作帧号标定**：
+- 默认要求**每一帧都能检测到正脸**，失败即任务 `failed` 并返回失败帧号列表（重录即可）；若确需放过，传 `allow_missing_face: true`，但缺失帧口型会失真。
+- `img_size` 为人脸裁切边长，默认 `256`（与当前线上形象包一致，也是 `genavatar.py` 的 `--img_size`）；动作包必须与主形象包的 `img_size` 相同。动作包传 `base_avatar: "<主形象 asset_id>"` 时，执行端会强制校验全图与人脸裁切尺寸都与主形象一致，避免 `start` 时加载失败。
+- 生成后取 `GET /v1/assets/contact/{asset_id}`（带 token）得到带 `#帧号` 的抽帧联系表，据此数出 `bounds = [start, hold_start, hold_end, end]` 与 `lower_start`，再在 `POST /v1/shops` 中连同 `action_pack.avatar` 一起下发。需要更密的帧号可调 `contact_step`。
+
+**录制要求**（与 `AVATAR_VIDEO_SPEC.md` 一致）：
+- `kind=avatar`：竖屏、与主形象一致的分辨率（当前线上为 **544×960**，拍摄规范目标 720×1280；只要同店的形象包与动作包尺寸一致即可）、25fps、3~6 秒 MP4(H.264)，半身正脸、脸宽 ≥ 1/4 画面、全程静止、纯色背景均匀光。
+- `kind=action_pack`：**同一主播/机位/服装/灯光/分辨率**，连续录「空手待机 → 拿起商品 → 持握展示 → 放回桌面 → 回到待机」约 20~25 秒，手与商品全程不挡脸。
 
 ## 3. 从现有本地编排切换到网关编排
 

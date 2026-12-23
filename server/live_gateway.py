@@ -12,6 +12,9 @@
   POST /v1/shops                start / stop / update / list
   POST /v1/command              speak / action / interrupt
   POST /v1/assets               形象/动作包同步（签名 URL + sha256）
+  POST /v1/assets/build         上传原始 MP4 → 生成形象/动作包（异步任务）
+  POST /v1/assets/jobs          查询素材生成任务 / 列表
+  GET  /v1/assets/contact/{id}  获取带帧号的抽帧联系表
   GET  /v1/events               事件 SSE（可选 shop_id）
 """
 
@@ -21,6 +24,7 @@ import asyncio
 import json
 import os
 import re
+import tempfile
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -85,15 +89,21 @@ class Gateway:
         self.event_queue: asyncio.Queue = asyncio.Queue(maxsize=4000)
         self.watchers: dict[str, asyncio.Task] = {}
         self.client: ClientSession | None = None
+        self.builder = None
 
     async def startup(self, app):
         if not TOKEN:
             raise RuntimeError("LIVE_GATEWAY_TOKEN is required")
         self.client = ClientSession()
+        from server.asset_builder import AssetBuildQueue
+        self.builder = AssetBuildQueue()
+        await self.builder.start()
 
     async def cleanup(self, app):
         for t in self.watchers.values():
             t.cancel()
+        if self.builder:
+            await self.builder.stop()
         if self.client:
             await self.client.close()
 
@@ -212,6 +222,8 @@ class Gateway:
             return err("forbidden: loopback only", 403)
         if request.headers.get("X-Gateway-Token") != TOKEN:
             return err("forbidden: invalid token", 403)
+        if request.path != "/v1/assets/build" and request.content_length and request.content_length > MAX_BODY:
+            return err("payload too large", 413)
         return None
 
     async def health(self, request):
@@ -442,6 +454,110 @@ class Gateway:
         except Exception as exc:
             return err(str(exc), 400)
 
+    @staticmethod
+    def _save_upload(src, dst, max_bytes: int):
+        size = 0
+        with open(dst, "wb") as out:
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    raise ValueError("video exceeds size limit")
+                out.write(chunk)
+        return size
+
+    @staticmethod
+    def _bool(v):
+        if isinstance(v, bool):
+            return v
+        return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+    async def build_assets(self, request):
+        """上传原始 MP4（multipart 或签名 URL），异步生成 avatar / action_pack。"""
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        params = {}
+        try:
+            from server.asset_builder import MAX_BYTES as BUILD_MAX_BYTES
+            if request.content_type.startswith("multipart/"):
+                form = await request.post()
+                for k in ("asset_id", "kind", "url", "sha256", "base_avatar",
+                          "img_size", "sample_step", "contact_step"):
+                    if k in form:
+                        params[k] = str(form[k]).strip()
+                if "pads" in form:
+                    raw = str(form["pads"]).strip()
+                    params["pads"] = json.loads(raw) if raw.startswith("[") else raw
+                for k in ("allow_missing_face", "nosmooth"):
+                    if k in form:
+                        params[k] = self._bool(form[k])
+                upload = form.get("video")
+                if upload is None or not hasattr(upload, "file"):
+                    return err("video file is required", 400)
+                fd, tmp_path = tempfile.mkstemp(prefix="lt_upload_", suffix=".mp4")
+                os.close(fd)
+                try:
+                    await asyncio.get_event_loop().run_in_executor(
+                        None, self._save_upload, upload.file, tmp_path, BUILD_MAX_BYTES
+                    )
+                except Exception:
+                    if os.path.isfile(tmp_path):
+                        os.remove(tmp_path)
+                    raise
+                params["_tmp_video"] = tmp_path
+            else:
+                body = await request.json()
+                if not isinstance(body, dict):
+                    return err("invalid body")
+                params = dict(body)
+            job = self.builder.submit(params)
+            return web.json_response({"code": 0, "msg": "ok", "data": job}, status=202)
+        except Exception as exc:
+            if params.get("_tmp_video") and os.path.isfile(params["_tmp_video"]):
+                os.remove(params["_tmp_video"])
+            return err(str(exc), 400)
+
+    async def jobs_api(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        try:
+            body = await request.json() if request.can_read_body else {}
+            action = str(body.get("action") or "get")
+            if action == "list":
+                return ok({"jobs": self.builder.list(int(body.get("limit") or 20))})
+            job = self.builder.get(str(body.get("job_id") or ""))
+            if job is None:
+                return err("job not found", 404)
+            return ok(job)
+        except Exception as exc:
+            return err(str(exc), 400)
+
+    async def job_get_api(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        job = self.builder.get(str(request.match_info.get("job_id") or ""))
+        if job is None:
+            return err("job not found", 404)
+        return ok(job)
+
+    async def contact_api(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        from server.asset_builder import CONTACT_ROOT, SAFE_ID
+        aid = str(request.match_info.get("asset_id") or "")
+        if not SAFE_ID.fullmatch(aid):
+            return err("invalid asset_id")
+        path = CONTACT_ROOT / (aid + ".jpg")
+        if not path.is_file():
+            return err("contact sheet not found", 404)
+        return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
+
     async def events_api(self, request):
         guard = await self.check_auth(request)
         if guard:
@@ -481,14 +597,19 @@ class Gateway:
 
 
 def create_app():
+    from server.asset_builder import MAX_BYTES as BUILD_MAX_BYTES
     gw = Gateway()
-    app = web.Application(client_max_size=MAX_BODY)
+    app = web.Application(client_max_size=BUILD_MAX_BYTES)
     app.on_startup.append(gw.startup)
     app.on_cleanup.append(gw.cleanup)
     app.router.add_get("/health", gw.health)
     app.router.add_post("/v1/shops", gw.shops_api)
     app.router.add_post("/v1/command", gw.command)
     app.router.add_post("/v1/assets", gw.assets)
+    app.router.add_post("/v1/assets/build", gw.build_assets)
+    app.router.add_post("/v1/assets/jobs", gw.jobs_api)
+    app.router.add_get("/v1/assets/jobs/{job_id}", gw.job_get_api)
+    app.router.add_get("/v1/assets/contact/{asset_id}", gw.contact_api)
     app.router.add_get("/v1/events", gw.events_api)
 
     async def _start_heartbeat(_app):
