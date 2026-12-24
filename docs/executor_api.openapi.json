@@ -1,0 +1,1472 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "LiveTalking 数字人直播执行端 API（编排系统对接契约）",
+    "version": "1.0.0",
+    "description": "## 1. 服务介绍\n\n### 1.1 职责边界\n\n| 角色 | 负责 | 不负责 |\n|---|---|---|\n| **编排端**（你方系统） | 商品/SKU 数据、话术脚本、直播节奏、评论问答、形象与音色映射、Shopee 会话凭据、事件落库、断点续播 | 拆帧、人脸坐标提取、口型渲染、RTMP 编码推流、音色克隆模型推理 |\n| **执行端**（本服务） | 鉴权与白名单校验、素材生成/同步、单进程多店渲染、拿放动作状态机、实时配音与口型驱动、WebRTC→MediaMTX→Shopee RTMP 转推、事件回传 | 保存业务数据、保存 Shopee 凭据、产生话术内容决策 |\n\n一句话：**编排端下发「谁、用什么形象/音色、推哪个店、说什么、拿放什么」，执行端负责把它变成稳定的 Shopee 直播画面。**\n\n### 1.2 能力清单\n\n| 能力 | 对应接口 | 说明 |\n|---|---|---|\n| 健康检查 | `GET /health` | 探活、查看当前纳管店铺 |\n| 店铺会话 lifecycle | `POST /v1/shops` | 开播 `start`、停播 `stop`、热更新 `update`、列表 `list` |\n| 话术与动作下发 | `POST /v1/command` | `speak` 文本播报、`action` 拿放商品、`interrupt` 打断 |\n| 成品素材包同步 | `POST /v1/assets` | 通过 https 签名 URL + sha256 同步已打好的 zip 包 |\n| 原始素材生成 | `POST /v1/assets/build` | 上传 MP4/录音 → 生成 `avatar` / `action_pack` / `voice` 素材（异步） |\n| 素材任务查询 | `POST /v1/assets/jobs`、`GET /v1/assets/jobs/{job_id}` | 查询生成进度、结果、质检指标与错误 |\n| 帧号联系表 | `GET /v1/assets/contact/{asset_id}` | 下载带帧号的抽帧联系表，用于标定动作时间轴 |\n| 事件推送 | `GET /v1/events`（SSE）+ 编排端 Webhook | 播报结束、动作回执、心跳、推流健康状态 |\n\n### 1.3 地址与网络安全\n\n- 网关监听：`127.0.0.1:8020`（仅 loopback，**禁止裸暴露公网**）。\n- 跨机对接方式（执行端保持**零入站路由**，无须为公司网关申请入站地址）：\n  ```bash\n  # 方式 A（推荐）：编排端主动建立 SSH 隧道，然后访问 http://127.0.0.1:18020\n  ssh -N -L 18020:127.0.0.1:8020 gpu\n  # 方式 B：同 VPC 内 mTLS 反向代理，TLS 终止后转发到 127.0.0.1:8020\n  ```\n- 执行端**不会主动请求编排端的任何业务地址**；唯一的反向请求是编排端在 `start` 中主动提供的 `callback_url`（事件 Webhook）。若不使用 Webhook，可只消费 SSE，实现完全零反向请求。\n- 内部音色服务 `127.0.0.1:8021`、渲染引擎 `127.0.0.1:8010`、转推控制 `127.0.0.1:8030` 均为 loopback 内部服务，**编排端不需要直接调用**（见附录 A）。\n\n### 1.4 鉴权\n\n| 位置 | 请求头 | 值 | 缺失/错误 |\n|---|---|---|---|\n| 所有网关接口 | `X-Gateway-Token` | 部署时生成的固定 token（`data/private/gateway_token`，0600，不进仓库） | `403 {\"code\":-1,\"msg\":\"forbidden: invalid token\"}` |\n| 来源限制 | 客户端 IP | 必须为 `127.0.0.1` 或 `::1` | `403 {\"code\":-1,\"msg\":\"forbidden: loopback only\"}` |\n| 编排端 Webhook 接收方 | `X-Orchestrator-Token` | 编排端在 `start` 中通过 `callback_token` 下发，执行端回调时回传 | 编排端自行校验 |\n\n### 1.5 通用约定\n\n- 除 `GET /v1/assets/contact/{asset_id}` 返回 `image/jpeg`、`GET /v1/events` 返回 `text/event-stream`、`POST /v1/assets/build` 支持 `multipart/form-data` 外，其余接口请求与响应均为 `application/json; charset=utf-8`。\n- 成功响应统一包装：\n  ```json\n  {\"code\": 0, \"msg\": \"ok\", \"data\": { ... }}\n  ```\n- 失败响应统一包装（附带 HTTP 状态码）：\n  ```json\n  {\"code\": -1, \"msg\": \"可读错误原因\"}\n  ```\n- 异步素材生成提交成功返回 HTTP `202`：\n  ```json\n  {\"code\": 0, \"msg\": \"ok\", \"data\": { \"job_id\": \"build_xxxxxxxxxxxx\", \"status\": \"queued\", ... }}\n  ```\n- 标识符约束：\n\n| 字段 | 正则 | 长度 | 说明 |\n|---|---|---|---|\n| `shop_id` | `[A-Za-z0-9_-]+` | 1–40 | 店铺唯一标识，如 `shop_a`；并发最多 2–3 店 |\n| `asset_id` | `[A-Za-z0-9_-]+` | 1–60 | 形象/动作包/音色素材 ID |\n| `sku_id` | `[A-Za-z0-9_-]+` | 1–60 | 商品 ID；与 `action` 强绑定校验 |\n| `request_id` | `[A-Za-z0-9_.:-]+` | 1–80 | 指令幂等键，建议全局唯一（如 UUID） |\n| `sha256` | `[0-9a-fA-F]{64}` | 64 | 源文件/压缩包 SHA-256 |\n\n- 普通 JSON 请求体上限 32 MB；`/v1/assets/build` 的 multipart 上传上限 300 MB（视频）/ 20 MB（音频）。\n- 事件内时间戳 `ts` 为 Unix 秒级整数（UTC）。\n\n---\n\n## 2. 接口总览\n\n| # | 方法 | 路径 | 成功状态码 | 能力 |\n|---|---|---|---|---|\n| 1 | `GET` | `/health` | 200 | 健康检查 |\n| 2 | `POST` | `/v1/shops` | 200 | 店铺会话 start / stop / update / list |\n| 3 | `POST` | `/v1/command` | 200 | 播报 `speak` / 拿放 `action` / 打断 `interrupt` |\n| 4 | `POST` | `/v1/assets` | 200 | 同步已打包 zip 素材 |\n| 5 | `POST` | `/v1/assets/build` | 202 | 上传视频/录音异步生成素材 |\n| 6 | `POST` | `/v1/assets/jobs` | 200 | 查询任务（get / list） |\n| 7 | `GET` | `/v1/assets/jobs/{job_id}` | 200 | 查询单个任务 |\n| 8 | `GET` | `/v1/assets/contact/{asset_id}` | 200 | 下载带帧号联系表（JPEG） |\n| 9 | `GET` | `/v1/events` | 200 | SSE 事件流 |\n\n---\n\n---\n\n## 4. 事件模型\n\n所有事件公共字段：\n\n| 字段 | 类型 | 说明 |\n|---|---|---|\n| `event` | string | `status` / `action` / `heartbeat` |\n| `shop_id` | string | 店铺 ID |\n| `run_id` | string | 发起指令或店铺当前的 `run_id` |\n| `request_id` | string | 关联指令的幂等键（`heartbeat` 无） |\n| `sku_id` | string | 店铺当前讲解 SKU |\n| `ts` | int | Unix 秒级时间戳（网关补充） |\n| `payload` | object | `status`/`action` 事件附带的 8010 引擎原始事件对象 |\n\n### 4.1 `status` 事件（播报状态）\n\n引擎 `status` 字段为 `start`（开始播报）/ `end`（播报结束）。**编排端应以 `status:\"end\"` 且 `request_id` 匹配作为一句播报完成的确认。**\n\n```json\n{\"event\":\"status\",\"shop_id\":\"shop_b\",\"run_id\":\"run_20261224_shop_b_01\",\"request_id\":\"b-r1-s1\",\"status\":\"end\",\"sku_id\":\"SKU-02\",\"ts\":1798021962,\"payload\":{\"status\":\"end\",\"request_id\":\"b-r1-s1\"}}\n```\n\n### 4.2 `action` 事件（动作回执）\n\n`status` 字段为：\n- `action_done`：拿放动作执行完成（对应真实帧推进到目标状态）；\n- `action_error`：动作执行失败或 SKU 错配；错配时附带 `reason: \"sku_mismatch\"`（同时 `POST /v1/command` 返回 409）。\n\n```json\n{\"event\":\"action\",\"shop_id\":\"shop_b\",\"run_id\":\"run_20261224_shop_b_01\",\"request_id\":\"b-r1-a1\",\"status\":\"action_done\",\"sku_id\":\"SKU-02\",\"ts\":1798021962}\n{\"event\":\"action\",\"shop_id\":\"shop_b\",\"status\":\"action_error\",\"reason\":\"sku_mismatch\",\"request_id\":\"b-r1-a2\",\"sku_id\":\"SKU-03\"}\n```\n\n### 4.3 `heartbeat` 事件（每 10 秒）\n\n| 字段 | 类型 | 说明 |\n|---|---|---|\n| `speaking` | bool | 该店当前是否在播报 |\n| `relay_up` | bool | 该店 Shopee RTMP 转推是否健康 |\n\n```json\n{\"event\":\"heartbeat\",\"shop_id\":\"shop_b\",\"run_id\":\"run_20261224_shop_b_01\",\"speaking\":true,\"relay_up\":true,\"ts\":1798021962}\n```\n\n### 4.4 双确认推进时序（推荐）\n\n```\n编排端                                     执行端\n  |-- POST /v1/command (action=lift, rid=a1) --->|\n  |-- POST /v1/command (speak, rid=s1) --------->|\n  |<-- event: status  start/end (s1) ------------|\n  |<-- event: action  action_done (a1) ----------|\n  |-- 两个回执齐备后推进下一句 / 下个 SKU ------->|\n  |-- 换 SKU 前先 action=lower 回空手待机 ------->|\n```\n\n---\n\n## 5. 错误码与常见问题\n\n| HTTP | `msg` 典型值 | 原因与处理 |\n|---|---|---|\n| 400 | `invalid body` / `invalid action` / `invalid cmd` / `invalid shop_id` / `invalid request_id` / `invalid text` / `invalid sku_id` | 参数缺失或不符合 1.5 约束 |\n| 400 | `invalid credential: ...` / `stream_config missing ...` | Shopee 凭据结构或状态不合法；检查 `session_id`、`allow_status`、`end_time`、`is_test`、`allow_production`、`domain_id` |\n| 400 | `asset url must be https` / `asset sha256 mismatch` / `asset exceeds size limit` / `unsafe path in asset archive` | 成品包同步失败；改 https、核对 sha256、检查 zip |\n| 400 | `face detection failed on N frames, first=[...]`（任务 `failed` 中的 `error`） | 视频有遮脸/转头/切镜；重生成或设 `strict` 自动回炉 |\n| 400 | `audio is too quiet or mostly silent` / `audio is clipped` / `too much silence` / `audio duration ... out of range` | 参考录音不合格，重录 5–60 秒干净人声 |\n| 400 | `asset exceeds memory limit 3072MB ...` | 高清视频过长；用 `trim_seconds` 截短、改 `720x1280` 或调大 `LIVE_ASSET_MAX_MB` |\n| 403 | `forbidden: loopback only` / `forbidden: invalid token` | 非本机来源或 token 错误；通过 SSH 隧道访问并携带正确 `X-Gateway-Token` |\n| 404 | `unknown shop` / `job not found` / `contact sheet not found` | 店铺未 `start`、任务 ID 错或联系表尚未生成 |\n| 409 | `sku mismatch: action product must match current speak` | `action.sku_id` 与店铺 `current_sku` 不一致；先 `speak` 更新 SKU 或补齐 `sku_id` |\n| 413 | `payload too large` | 普通 JSON 超过 32 MB |\n| 500 | 内部异常文本 | 查看执行端网关日志 |\n| 502 | `start failed: ...` / `speak failed: ...` / `action failed: ...` | 内部 8010/8030 服务异常（例如动作包未配置、素材 shape 不匹配） |\n\n---\n\n## 6. 对接实施步骤\n\n1. **建立通道并验证鉴权**：编排端建立到执行端的 SSH 隧道（或内网 mTLS 代理），调用 `GET /health` 确认 `code:0`。\n2. **准备素材**：\n   - 上传形象与动作视频到 `POST /v1/assets/build`（`kind=avatar` / `kind=action_pack`，高清传 `target_size=1080x1920`，动作包传 `base_avatar` 继承尺寸，AI 视频建议 `strict=true`）；\n   - 上传参考录音生成音色（`kind=voice`，取 `result.refaudio = voice:<asset_id>`）；\n   - 轮询 `/v1/assets/jobs` 至 `done`，检查 `warnings:[]`、`hd_ready`、`registered:true`；\n   - 用 `GET /v1/assets/contact/{asset_id}` 标定动作包的 `bounds` 与 `lower_start`。\n   - 合规要求：不同店铺使用**可区分的 `avatar` 与 `refaudio`**，不得同一 AI 主播跨多账号开播。\n3. **开播**：`POST /v1/shops` `action=start`，下发 `avatar`、`refaudio`、`action_pack`、`run_id`、`callback_url`、`callback_token` 与 `stream_config`。\n4. **订阅事件**：实现 Webhook 接收（`X-Orchestrator-Token` 校验、按 `request_id` 幂等），并可选同时连 `GET /v1/events` 兜底。\n5. **推内容**：按 4.4 双确认时序下发 `speak` 与 `action(lift/lower)`，换 SKU 前先 `lower`。\n6. **巡检与自愈**：监控 `heartbeat.relay_up` 与 `/health`；网关重启后内存会话清空，编排端检测到 `shops` 中缺失该店时重新 `start`。\n7. **联调脚本**：执行端自带 `tools/mock_orchestrator.py`，可一键验证鉴权、start、action+speak、幂等、SKU 错配拒绝、Webhook 与 stop：\n   ```bash\n   cd /opt/data/LiveTalking\n   TOKEN=$(cat data/private/gateway_token)\n   /usr/local/miniconda3/envs/py312/bin/python -u tools/mock_orchestrator.py --token \"$TOKEN\" --shop shop_probe\n   ```\n\n---\n\n## 7. 画质、并发与容量参考\n\n执行端管线：`数字人引擎(BGR 帧) → WHIP/VP8(≤8 Mbps) → MediaMTX → ffmpeg(libx264 6 Mbps CBR) → Shopee RTMP`。\n\n| 项 | 默认/建议 | 备注 |\n|---|---|---|\n| 素材分辨率 | 形象与动作包一致；**推荐 1080×1920**，3 店并发建议 **720×1280** | 码率无法凭空生成细节，素材必须本身高清 |\n| 单套素材内存 | 1080×1920 每帧约 6.2 MB；5 秒 idle ≈0.8 GB，15 秒动作 ≈2.3 GB | `LIVE_ASSET_MAX_MB=3072` 上限保护；动作包缓存 `LIVE_AVATAR_CACHE=4` |\n| 并发 CPU（14 核实测估算） | 544×960 ≈1.7 核/路；720×1280 ≈2.5 核/路；1080×1920 ≈3.4 核/路 | 1080p 建议 1–2 店；掉帧时先看 `actual avg final fps` 是否低于 25 |\n| 可调节环境变量 | `LIVE_RTC_VP8_*`、`LIVE_RELAY_VIDEO_*`、`HLS_BRIDGE_VIDEO_*`、`FLV_BITRATE`、`LIVE_ASSET_MAX_MB` 等 | 完整清单见 `docs/ORCHESTRATOR_API.md` 2.6.2 |\n\n---\n\n## 附录 A：内部音色服务接口（编排端通常不直接调用）\n\n音色复刻服务监听 `127.0.0.1:8021`（loopback + 同一 `X-Gateway-Token`），底层 VoxCPM2 常驻模型。编排端**通过 `/v1/assets/build` (`kind=voice`) 注册音色，通过 `refaudio=\"voice:<asset_id>\"` 使用**，无需直接访问 8021；以下仅供执行端内部联调参考。\n\n| 方法 | 路径 | 说明 |\n|---|---|---|\n| `GET` | `/health` | `loaded`、`loading`、`load_error`、`model`、`sample_rate`、`voices` 数量；模型加载中 `loading:true` |\n| `GET` | `/v1/voices` | 已注册音色列表 `voices:[{voice_id, refaudio, duration, sha256}]` |\n| `POST` | `/v1/voices` | 注册音色 `{voice_id, wav_path}`（路径须在 `LIVE_VOICE_DIR` 内），返回 `{voice_id, refaudio, registered:true}` |\n| `DELETE` | `/v1/voices/{id}` | 删除音色注册及对应合成缓存 |\n| `POST` | `/v1/tts` | `{voice_id, text, cfg_value?, style?}` → `audio/wav`（16kHz float WAV，响应头 `X-Sample-Rate: 16000`）；`text` ≤400 字符，`cfg_value` ∈ `[1,5]` 默认 `2.0`，`style` ≤120 字符 |\n\n性能参考（4090）：单句冷合成 RTF≈0.9（3.7s 音频约 3.2s），相同文本命中缓存约 0.04s；合成按句串行并缓存 16kHz PCM，2–3 店并发实时性需按实际话术长度压测。\n\n---\n\n---\n\n## 附录 B：AI 视频生成提示词与可调环境变量（执行端运维补充）\n\n### AI 生成视频提示词模板\n- **avatar（5 秒待机）**：`<角色描述>，半身近景，正面看向镜头，站在<纯色背景>前，全程静止不动，嘴唇自然闭合，双手自然垂放，固定机位，无运镜，无字幕，竖屏 9:16，真实摄影质感`\n- **action_pack（15 秒，严格时间轴）**：`同一角色，同一服装，同一纯色背景，固定机位。0-2 秒空手站立待机；2-3.5 秒伸手拿起桌上的<商品名>；3.5-10 秒持握商品在胸前展示、手不遮挡脸部；10-11.5 秒把商品放回桌面；11.5-15 秒收回手回到空手待机。全片正脸清晰可见，无镜头切换，无字幕，竖屏 9:16`\n- 归一化后 25fps 共 375 帧，可先按 `bounds:[50,88,250,288]`、`lower_start:250` 下发，再用 `GET /v1/assets/contact/{asset_id}` 联系表复核；AI 时间控制不准时必须以联系表为准。\n- 建议上传时带 `strict:true`；不合格直接 `failed` 并回传原因（如 `brightness flicker detected`、`face missing on N frames`），便于编排端自动重试/换 seed。\n\n### 可调环境变量（不设即用默认值，写在执行端对应 supervisor 配置的 environment 中）\n| 变量 | 默认 | 作用 |\n|---|---|---|\n| `LIVE_RTC_VP8_BITRATE` | `8000000` | WHIP 中间流码率上限（bps） |\n| `LIVE_RTC_VP8_CPU_USED` | 自动 | libvpx 档位：不设时按分辨率自动选（≤544×960 用 `-3`，720×1280 用 `-4`，1080×1920 用 `-6`） |\n| `LIVE_RTC_VP8_THREADS` | 自动 | 单路 VP8 线程数：544p/720p 为 2、1080p 为 3 |\n| `LIVE_RTC_VP8_ENABLED` | `1` | 设 `0` 退回 aiortc 原始低码率编码器 |\n| `LIVE_RELAY_VIDEO_BITRATE` / `_MAXRATE` / `_BUFSIZE` / `_PRESET` | `6000k` / 同码率 / `12000k` / `veryfast` | Shopee 推流编码；弱网可降 `3500k` |\n| `HLS_BRIDGE_VIDEO_BITRATE` / `HLS_BRIDGE_VIDEO_PRESET` | `4000k` / `veryfast` | 预览 HLS 转码质量 |\n| `FLV_BITRATE` / `FLV_PRESET` | `3000k` / `veryfast` | FLV 预览质量 |\n| `LIVE_ASSET_MAX_MB` | `3072` | 单套素材内存上限（MB） |\n| `LIVE_AVATAR_CACHE` | `4` | 动作包帧缓存套数 |\n| `LIVE_ASSET_HOSTS` | 空（不限） | 成品素材/源视频下载域名白名单（逗号分隔） |\n| `LIVE_ALLOW_HTTP_CALLBACK` | 未设 | 同机联调设为 `1` 时允许 http Webhook |\n| `LIVE_GATEWAY_TOKEN` | 部署生成 | 网关与音色服务共用 token |\n\n### 导入说明\n本文件即**唯一对外 API 契约**（OpenAPI 3.0.3 JSON）：\n- **Postman**：Import → 选择本文件，自动生成 Collection（含鉴权、接口、示例请求与响应）。\n- **Apifox**：项目管理 → 导入数据 → OpenAPI/Swagger → 选择本文件，自动生成接口文档、参数 schema 与运行示例。\n- 所有请求需在 Header 中手工填入 `X-Gateway-Token: <TOKEN>`；导入时可在 Collection/环境变量中统一配置。"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:18020",
+      "description": "编排端 SSH 隧道示例（转发至执行端 127.0.0.1:8020）"
+    }
+  ],
+  "security": [
+    {
+      "GatewayToken": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "System",
+      "description": "健康检查"
+    },
+    {
+      "name": "Shops",
+      "description": "店铺会话管理"
+    },
+    {
+      "name": "Commands",
+      "description": "话术与动作下发"
+    },
+    {
+      "name": "Assets",
+      "description": "素材同步与生成"
+    },
+    {
+      "name": "Events",
+      "description": "事件流"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "健康检查与纳管店铺列表",
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/OkEnvelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "ok": {
+                              "type": "boolean",
+                              "example": true
+                            },
+                            "shops": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              },
+                              "example": [
+                                "shop_a",
+                                "shop_b"
+                              ]
+                            },
+                            "ts": {
+                              "type": "integer",
+                              "description": "Unix 秒级时间戳"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "ok": {
+                    "summary": "健康检查成功",
+                    "value": {
+                      "code": 0,
+                      "msg": "ok",
+                      "data": {
+                        "ok": true,
+                        "shops": [
+                          "shop_a",
+                          "shop_b"
+                        ],
+                        "ts": 1798110530
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "description": "### 3.1 健康检查 `GET /health`\n\n**能力**：确认网关存活、token 有效，并列出当前内存纳管的店铺 ID。\n\n**请求参数**：无（仅需 `X-Gateway-Token`）。\n\n**返回字段（`data`）**\n\n| 字段 | 类型 | 说明 |\n|---|---|---|\n| `ok` | bool | 固定 `true` |\n| `shops` | string[] | 当前已 `start` 且未 `stop` 的 `shop_id` 列表 |\n| `ts` | int | Unix 秒级时间戳 |\n\n**示例**\n\n```http\nGET /health HTTP/1.1\nX-Gateway-Token: <TOKEN>\n```\n\n```json\n{\"code\": 0, \"msg\": \"ok\", \"data\": {\"ok\": true, \"shops\": [\"shop_a\", \"shop_b\"], \"ts\": 1798110530}}\n```\n\n> 运维提示：`lt-live-gateway` 重启后内存店铺状态会清空，`shops` 变为空数组。编排端应以心跳/健康巡检触发重新 `start`。\n\n---"
+      }
+    },
+    "/v1/shops": {
+      "post": {
+        "tags": [
+          "Shops"
+        ],
+        "summary": "店铺会话 start / stop / update / list",
+        "operationId": "manageShops",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ShopStartRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ShopStopRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ShopUpdateRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ShopListRequest"
+                  }
+                ]
+              },
+              "examples": {
+                "start": {
+                  "summary": "开播一家店",
+                  "value": {
+                    "action": "start",
+                    "shop_id": "shop_b",
+                    "avatar": "host_b_idle_1080",
+                    "refaudio": "voice:host_b_voice",
+                    "action_pack": {
+                      "avatar": "host_b_action_sku01",
+                      "bounds": [
+                        50,
+                        88,
+                        250,
+                        288
+                      ],
+                      "lower_start": 250,
+                      "step": 1
+                    },
+                    "run_id": "run_20261224_shop_b_01",
+                    "callback_url": "https://orchestrator.example.com/live/events",
+                    "callback_token": "<orchestrator-secret>",
+                    "stream_config": {
+                      "session_id": 29162170,
+                      "allow_status": [
+                        0
+                      ],
+                      "domain_id": 23,
+                      "allow_production": true,
+                      "credential": {
+                        "error": "",
+                        "response": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功，data 结构随 action 变化",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/OkEnvelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "description": "start: {shop_id, status:\"started\", push_url}; stop: {shop_id, status:\"stopped\"}; update: {shop_id, status:\"updated\", avatar, refaudio}; list: {<shop_id>: {avatar, refaudio, run_id, current_sku}}\n"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "start": {
+                    "summary": "start 成功",
+                    "value": {
+                      "code": 0,
+                      "msg": "ok",
+                      "data": {
+                        "shop_id": "shop_b",
+                        "status": "started",
+                        "push_url": "http://127.0.0.1:8890/live/shop_b/whip"
+                      }
+                    }
+                  },
+                  "list": {
+                    "summary": "list 店铺列表",
+                    "value": {
+                      "code": 0,
+                      "msg": "ok",
+                      "data": {
+                        "shop_b": {
+                          "avatar": "host_b_idle_1080",
+                          "refaudio": "voice:host_b_voice",
+                          "run_id": "run_20261224_shop_b_01",
+                          "current_sku": "SKU-02"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          }
+        },
+        "description": "### 3.2 店铺会话管理 `POST /v1/shops`\n\n**能力**：启动/停止/热更新单店直播会话；下发渲染参数（形象、音色、动作包）、Shopee 推流凭据和事件回调地址。\n\n**公共请求参数**\n\n| 字段 | 类型 | 必填 | 说明 |\n|---|---|---|---|\n| `action` | string | 是 | `start` / `stop` / `update` / `list` |\n| `shop_id` | string | 除 `list` 外必填 | 店铺 ID，正则同 1.5 |\n\n#### 3.2.1 `action = start`\n\n| 字段 | 类型 | 必填 | 默认值 | 说明 |\n|---|---|---|---|---|\n| `avatar` | string | 是 | — | 主形象 `asset_id`；先查 `data/avatars/<id>`，再查素材缓存 `data/cache/avatars/<id>`。各店配不同 `avatar` 即不同数字人 |\n| `refaudio` | string | 是 | — | 音色标识。EdgeTTS 名（如 `en-US-JennyNeural`、`th-TH-PremwadeeNeural`）或克隆音色 `voice:<asset_id>`；**实际配音由此字段决定** |\n| `action_pack` | object \\| null | 否 | `null` | 拿放动作包配置，不传/传 `null` 表示空手讲解；结构见下表 |\n| `run_id` | string | 否 | `\"\"` | 本场直播业务 ID；随事件回传，用于编排端关联 |\n| `callback_url` | string | 否 | `\"\"` | 编排端 Webhook 地址，**必须 https**（同机联调可设 `LIVE_ALLOW_HTTP_CALLBACK=1`） |\n| `callback_token` | string | 否 | `\"\"` | 回调鉴权密钥，事件 POST 时以 `X-Orchestrator-Token` 回传 |\n| `push_url` | string | 否 | `http://127.0.0.1:8890/live/{shop_id}/whip` | 引擎 WHIP 推流目标，一般无需下发 |\n| `stream_config` | object | 否 | — | Shopee 推流凭据，结构见下表；**仅内存持有，不落盘、不进日志** |\n\n`action_pack` 对象：\n\n| 字段 | 类型 | 必填 | 说明 |\n|---|---|---|---|\n| `avatar` | string | 是 | 动作包 `asset_id`，必须与主形象同机位/同尺寸/同 `img_size` |\n| `bounds` | int[4] | 是 | 动作帧号边界 `[start, hold_start, hold_end, end]`（25fps 帧号），对应「抬手起点、持稳起点、放下起点、回待机终点」；用 3.7 联系表标定 |\n| `lower_start` | int | 否 | 放回商品动作起点帧号；不传则用 `hold_end` |\n| `step` | int | 否 | `1` | 状态机步进 |\n\n`stream_config` 对象：\n\n| 字段 | 类型 | 必填 | 说明 |\n|---|---|---|---|\n| `session_id` | int | 是 | Shopee 直播 session ID，必须与凭据内的 `response.session_id` 一致 |\n| `allow_status` | int[] | 是 | 允许推流的 Shopee session 状态整数列表（如 `[0]`）；不匹配立即 400 |\n| `credential` | object | 是 | **完整** Shopee session API 响应 JSON（顶层 `error` 与 `response`，`response.stream_url_list[]` 含 `push_url`/`push_key`；另需 `status`、`end_time=0`、`is_test`、`domain_id`） |\n| `allow_production` | bool | 否 | `false` | 正式直播凭据的 `is_test=false` 时必须显式传 `true` |\n| `domain_id` | int | 否 | — | 存在多个推流端点时用于唯一筛选；筛选结果不唯一则 400 |\n\n网关会用与转推进程相同的 `parse_destination` 同步校验凭据（域名白名单、RTMP(S) 格式、session/status/key），**非法凭据立即返回 400，错误消息不含 `push_key`**。\n\n**请求示例**\n\n```json\n{\n  \"action\": \"start\",\n  \"shop_id\": \"shop_b\",\n  \"avatar\": \"host_b_idle_1080\",\n  \"refaudio\": \"voice:host_b_voice\",\n  \"action_pack\": {\n    \"avatar\": \"host_b_action_sku01\",\n    \"bounds\": [50, 88, 250, 288],\n    \"lower_start\": 250,\n    \"step\": 1\n  },\n  \"run_id\": \"run_20261224_shop_b_01\",\n  \"callback_url\": \"https://orchestrator.example.com/live/events\",\n  \"callback_token\": \"<编排端回调密钥>\",\n  \"stream_config\": {\n    \"session_id\": 29162170,\n    \"allow_status\": [0],\n    \"domain_id\": 23,\n    \"allow_production\": true,\n    \"credential\": {\n      \"error\": \"\",\n      \"response\": {\n        \"session_id\": 29162170,\n        \"status\": 0,\n        \"end_time\": 0,\n        \"is_test\": false,\n        \"stream_url_list\": [\n          {\"domain_id\": 23, \"push_url\": \"rtmp://push-ws-th.lvb.shopee.cn/livestreaming\", \"push_key\": \"...\"}\n        ]\n      }\n    }\n  }\n}\n```\n\n**返回字段（`data`）**\n\n| 字段 | 类型 | 说明 |\n|---|---|---|\n| `shop_id` | string | 店铺 ID |\n| `status` | string | 固定 `\"started\"`（引擎侧对已运行会话幂等，不重复创建渲染） |\n| `push_url` | string | 执行端内部 WHIP 推流地址，供排障核对 |\n\n```json\n{\"code\": 0, \"msg\": \"ok\", \"data\": {\"shop_id\": \"shop_b\", \"status\": \"started\", \"push_url\": \"http://127.0.0.1:8890/live/shop_b/whip\"}}\n```\n\n#### 3.2.2 `action = update`\n\n仅需传 `shop_id` + 要变更的字段。\n\n| 变更字段 | 生效方式 |\n|---|---|\n| `refaudio` | 立即生效，不中断画面 |\n| `stream_config` | 凭据热更新，立即生效，不落盘；要求同 `start` 的完整校验 |\n| `callback_url`、`callback_token`、`run_id` | 立即生效 |\n| `avatar` 或 `action_pack` | 自动 `stop → start` 重建该店会话（数秒中断，relay 自动重连）；`avatar` 和 `action_pack` 可一次同传，只重建一次 |\n\n**返回字段（`data`）**：`shop_id`、`status: \"updated\"`、`avatar`、`refaudio`。\n\n#### 3.2.3 `action = stop`\n\n停掉该店渲染与 Shopee 转推，释放会话与事件订阅。未知店铺返回 404。\n\n**返回**：`{\"code\":0,\"msg\":\"ok\",\"data\":{\"shop_id\":\"shop_b\",\"status\":\"stopped\"}}`。\n\n#### 3.2.4 `action = list`\n\n无需 `shop_id`。**返回字段（`data`）**：以 `shop_id` 为键的对象，值为 `{\"avatar\",\"refaudio\",\"run_id\",\"current_sku\"}`。\n\n```json\n{\"code\": 0, \"msg\": \"ok\", \"data\": {\"shop_b\": {\"avatar\": \"host_b_idle_1080\", \"refaudio\": \"voice:host_b_voice\", \"run_id\": \"run_20261224_shop_b_01\", \"current_sku\": \"SKU-02\"}}}\n```\n\n---"
+      }
+    },
+    "/v1/command": {
+      "post": {
+        "tags": [
+          "Commands"
+        ],
+        "summary": "下发 speak / action / interrupt 指令（request_id 幂等）",
+        "operationId": "sendCommand",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/SpeakCommand"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ActionCommand"
+                  },
+                  {
+                    "$ref": "#/components/schemas/InterruptCommand"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "接受入队，或幂等命中 duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/OkEnvelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "accepted": {
+                              "type": "boolean",
+                              "example": true
+                            },
+                            "duplicate": {
+                              "type": "boolean",
+                              "description": "幂等命中时 true"
+                            },
+                            "request_id": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "accepted": {
+                    "summary": "入队成功",
+                    "value": {
+                      "code": 0,
+                      "msg": "ok",
+                      "data": {
+                        "accepted": true,
+                        "request_id": "b-r1-s1"
+                      }
+                    }
+                  },
+                  "duplicate": {
+                    "summary": "幂等命中",
+                    "value": {
+                      "code": 0,
+                      "msg": "ok",
+                      "data": {
+                        "duplicate": true,
+                        "request_id": "b-r1-s1"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "action 的 sku_id 与店铺 current_sku 不一致，同时发出 action_error 事件",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          }
+        },
+        "description": "### 3.3 指令下发 `POST /v1/command`\n\n**能力**：向已开播店铺下发话术播报、拿放商品动作、打断当前播报。所有指令均需 `request_id` 幂等；重复提交**不会重复播**，返回 `{\"duplicate\": true, \"request_id\": \"...\"}`。\n\n**公共参数**\n\n| 字段 | 类型 | 必填 | 说明 |\n|---|---|---|---|\n| `shop_id` | string | 是 | 已 `start` 的店铺，否则 404 |\n| `cmd` | string | 是 | `speak` / `action` / `interrupt` |\n| `request_id` | string | 是 | 幂等键，正则同 1.5；网关按店铺保留最近 2000 个 |\n| `run_id` | string | 否 | 覆盖店铺当前 `run_id` 用于事件关联 |\n\n公共成功返回：`{\"code\":0,\"msg\":\"ok\",\"data\":{\"accepted\":true,\"request_id\":\"...\"}}`（表示已入队，非播放完成；完成以事件为准）。\n\n#### 3.3.1 `cmd = speak`\n\n| 字段 | 类型 | 必填 | 说明 |\n|---|---|---|---|\n| `text` | string | 是 | 播报文本，1–1000 字符 |\n| `sku_id` | string | 否 | 当前讲解商品 ID；下发后更新店铺 `current_sku`，供 `action` 强校验 |\n| `interrupt` | bool | 否 | `false` | `true` 时先清空当前播报队列再播本句 |\n| `tts` | object | 否 | 单句音色覆盖，如 `{\"ref_file\": \"voice:other_voice\"}`；也可传 `cfg_value` / `style`（仅克隆音色生效）。`rate` 仅 EdgeTTS 有效 |\n\n```json\n{\"shop_id\": \"shop_b\", \"cmd\": \"speak\", \"text\": \"Let me show you this power bank.\", \"sku_id\": \"SKU-02\", \"request_id\": \"b-r1-s1\", \"run_id\": \"run_20261224_shop_b_01\"}\n```\n\n播报开始/结束通过 `status` 事件回传（`status: \"start\"` / `status: \"end\"`，带同一 `request_id`）。\n\n#### 3.3.2 `cmd = action`\n\n| 字段 | 类型 | 必填 | 说明 |\n|---|---|---|---|\n| `action` | string | 是 | 仅 `lift`（拿起展示）/ `lower`（放回待机）；店铺未配置 `action_pack` 会失败 |\n| `sku_id` | string | 否 | **若店铺已有 `current_sku`，必须与其一致**，否则返回 409 并回传 `action_error(reason=sku_mismatch)`，防止手持实物与讲解商品不一致 |\n\n```json\n{\"shop_id\": \"shop_b\", \"cmd\": \"action\", \"action\": \"lift\", \"sku_id\": \"SKU-02\", \"request_id\": \"b-r1-a1\", \"run_id\": \"run_20261224_shop_b_01\"}\n```\n\n动作完成通过 `action` 事件回传（`status: \"action_done\"` / `status: \"action_error\"`，带 `request_id`）。\n\n**推荐时序**：`action(lift)` 与 `speak` 并行下发 → 等待 `status:end` 与 `action_done` 两个回执到齐 → 推进下一句；换 SKU 前必须先 `action(lower)` 回到空手待机，再发新 `speak` 更新 `current_sku`。\n\n#### 3.3.3 `cmd = interrupt`\n\n立即打断并清空该店当前播报队列。无额外参数。\n\n```json\n{\"shop_id\": \"shop_b\", \"cmd\": \"interrupt\", \"request_id\": \"b-r1-i1\"}\n```\n\n---"
+      }
+    },
+    "/v1/assets": {
+      "post": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "通过 https 签名 URL + sha256 同步已打包 zip 素材（avatar / action_pack）",
+        "operationId": "syncAsset",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "asset_id",
+                  "url",
+                  "sha256"
+                ],
+                "properties": {
+                  "asset_id": {
+                    "$ref": "#/components/schemas/AssetId"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "avatar",
+                      "action_pack"
+                    ],
+                    "default": "avatar"
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "https 签名下载链接，≤300MB"
+                  },
+                  "sha256": {
+                    "$ref": "#/components/schemas/Sha256"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "同步成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/OkEnvelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "asset_id": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string"
+                            },
+                            "sha256": {
+                              "type": "string"
+                            },
+                            "frames": {
+                              "type": "integer"
+                            },
+                            "path": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "sync": {
+                    "summary": "同步成功",
+                    "value": {
+                      "code": 0,
+                      "msg": "ok",
+                      "data": {
+                        "asset_id": "host_lady_v1",
+                        "kind": "avatar",
+                        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "frames": 125,
+                        "path": "/opt/data/LiveTalking/data/cache/avatars/host_lady_v1"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "description": "### 3.4 成品素材包同步 `POST /v1/assets`\n\n**能力**：编排端自己托管已打好的 zip 包时，通过 https 签名 URL + sha256 同步到执行端缓存；无需上传原始视频。通常建议直接用 3.5 的 `/v1/assets/build`。\n\n| 字段 | 类型 | 必填 | 说明 |\n|---|---|---|---|\n| `asset_id` | string | 是 | 素材 ID，正则同 1.5 |\n| `kind` | string | 否 | `avatar`（默认）或 `action_pack` |\n| `url` | string | 是 | https 下载链接（可带限时签名参数）；可用 `LIVE_ASSET_HOSTS` 限定域名白名单 |\n| `sha256` | string | 是 | zip 文件 SHA-256，64 位 hex，下载后强校验 |\n\nzip 内容要求：包含 `coords.pkl`、`full_imgs/`、`face_imgs/`（两目录帧数一致且 >0，帧文件名按数字排序）；允许包内多一层目录；禁止绝对路径、`..`、反斜杠（路径穿越防护）；包大小 ≤ 300 MB。\n\n**返回字段（`data`）**\n\n| 字段 | 类型 | 说明 |\n|---|---|---|\n| `asset_id` | string | 素材 ID |\n| `kind` | string | `avatar` / `action_pack` |\n| `sha256` | string | 实际计算得到的 SHA-256 |\n| `frames` | int | 校验通过的帧数 |\n| `path` | string | 执行端缓存目录（仅供排障） |\n\n```json\n{\"code\":0,\"msg\":\"ok\",\"data\":{\"asset_id\":\"host_lady_v1\",\"kind\":\"avatar\",\"sha256\":\"...\",\"frames\":125,\"path\":\"/opt/data/LiveTalking/data/cache/avatars/host_lady_v1\"}}\n```\n\n缓存采用 LRU（默认保留 8 套）；同步成功后即可在 `POST /v1/shops` 的 `avatar` 或 `action_pack.avatar` 中直接引用 `asset_id`。\n\n---"
+      }
+    },
+    "/v1/assets/build": {
+      "post": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "上传原始 MP4 或参考录音，异步生成 avatar / action_pack / voice 素材",
+        "description": "### 3.5 原始素材生成 `POST /v1/assets/build`\n\n**能力**：编排端只需上传原始 MP4 或参考录音，执行端自动完成拆帧 → 尺寸/帧率归一化 → 人脸检测 → 质检 → 联系表 → 缓存注册。生成 `kind=avatar`（待机形象）、`kind=action_pack`（拿放动作包）或 `kind=voice`（零样本音色克隆）。**任务串行执行**，避免抢占直播 GPU。\n\n> 这是编排端最推荐使用的素材入口：不需要自己拆帧、算 `coords.pkl` 或打 zip。\n\n#### 3.5.1 上传方式\n\n**方式 A：multipart/form-data 直接上传（推荐，最省事）**\n\n- 视频素材（`avatar` / `action_pack`）：文件字段名 `video` 或 `file`（MP4/H.264）。\n- 音色素材（`voice`）：文件字段名 `audio`、`video` 或 `file`（WAV/MP3/M4A/OGG/FLAC/AAC/OPUS）。\n- 其余参数以普通 form 字段传递；`pads` 传 JSON 字符串如 `[0,10,0,0]`；布尔字段传 `true`/`1`/`yes`/`on`。\n\n```bash\ncurl -X POST http://127.0.0.1:18020/v1/assets/build \\\n  -H \"X-Gateway-Token: <TOKEN>\" \\\n  -F \"asset_id=host_a_action_sku01\" \\\n  -F \"kind=action_pack\" \\\n  -F \"base_avatar=host_a_idle_1080\" \\\n  -F \"target_size=1080x1920\" \\\n  -F \"strict=true\" \\\n  -F \"video=@action_sku01.mp4\"\n```\n\n**方式 B：JSON + https 签名 URL（大文件走对象存储）**\n\n```json\n{\n  \"asset_id\": \"host_a_idle_1080\",\n  \"kind\": \"avatar\",\n  \"url\": \"https://cdn.example.com/host_a_idle_1080.mp4?sign=...\",\n  \"sha256\": \"<64位十六进制>\",\n  \"target_size\": \"1080x1920\",\n  \"trim_seconds\": 5,\n  \"strict\": true\n}\n```\n\n#### 3.5.2 请求参数表\n\n| 字段 | 类型 | 必填 | 默认 | 适用 | 说明 |\n|---|---|---|---|---|---|\n| `asset_id` | string | 是 | — | 全部 | 素材 ID，正则同 1.5；同名重建会覆盖旧缓存 |\n| `kind` | string | 是 | `avatar` | 全部 | `avatar` / `action_pack` / `voice` |\n| `url` | string | 否 | — | 全部 | https 签名下载链接（方式 B 必填）；≤300 MB（视频）/ ≤20 MB（音频） |\n| `sha256` | string | 否 | — | 全部 | 源文件 SHA-256（方式 B 建议提供以校验完整性） |\n| `fps` | float | 否 | `25` | 视频 | 目标帧率；按时间重采样，源 24/30/60fps 自动对齐到 25fps |\n| `target_size` | string \\| int[2] | 否 | 自动 | 视频 | `\"1080x1920\"` / `\"720x1280\"` 或 `[1080,1920]`；等比缩放+居中裁剪。**传了 `base_avatar` 而未传时自动继承主形象尺寸**；不传则保持源尺寸 |\n| `trim_seconds` | float | 否 | `0` | 视频 | 只取前 N 秒（按目标帧率截断），如 AI 生成 10 秒 idle 传 `5` 截为 125 帧 |\n| `strict` | bool | 否 | `false` | 视频 | `true` 时 `warnings` 非空直接 `failed`（适合 AI 生成自动回炉） |\n| `base_avatar` | string | 否 | — | 视频 | 主形象 `asset_id`；动作包传此值时强制校验全图与人脸裁切 shape 与主形象一致 |\n| `img_size` | int | 否 | `256` | 视频 | 人脸裁切边长，须与主形象一致 |\n| `pads` | int[4] | 否 | `[0,10,0,0]` | 视频 | 人脸框上下左右扩展 `[top,bottom,left,right]` |\n| `sample_step` | int | 否 | `1` | 视频 | 抽帧步长，`>1` 时按步长降采样 |\n| `contact_step` | int | 否 | 自动 | 视频 | 联系表抽帧间隔，数值越小帧号越密 |\n| `allow_missing_face` | bool | 否 | `false` | 视频 | 默认要求每帧有正脸；设 `true` 放过缺脸帧（缺失帧口型会失真，不建议） |\n| `nosmooth` | bool | 否 | `false` | 视频 | 关闭人脸框平滑 |\n\n**提交成功返回 HTTP `202`（`data` 即任务对象）**\n\n| 字段 | 类型 | 说明 |\n|---|---|---|\n| `job_id` | string | 任务 ID，如 `build_3c03f59948b1` |\n| `status` | string | `queued` / `running` / `done` / `failed` |\n| `progress` | int | 0–100 |\n| `asset_id` | string | 回显素材 ID |\n| `kind` | string | 回显素材类型 |\n| `created_at` / `finished_at` | int | Unix 秒；未完成 `finished_at=0` |\n| `result` | object \\| null | `done` 时的结果对象，结构见 3.5.3 |\n| `error` | string | `failed` 时的错误原因 |\n\n```json\n{\"code\": 0, \"msg\": \"ok\", \"data\": {\"job_id\": \"build_3c03f59948b1\", \"status\": \"queued\", \"progress\": 0, \"asset_id\": \"host_a_idle_1080\", \"kind\": \"avatar\", \"created_at\": 1798110530, \"finished_at\": 0, \"result\": null, \"error\": \"\"}}\n```\n\n#### 3.5.3 任务完成结果（`data.result`）\n\n**视频素材（`avatar` / `action_pack`）**\n\n| 字段 | 类型 | 说明 |\n|---|---|---|\n| `asset_id` / `kind` | string | 素材 ID 与类型 |\n| `frames` | int | 输出帧数（25fps 下 5 秒 = 125 帧） |\n| `width` / `height` | int | 输出分辨率 |\n| `hd_ready` | bool | 短边 ≥720 且长边 ≥1280 为 `true`（高清档判定） |\n| `img_size` | int | 人脸裁切边长 |\n| `missing_face_frames` | int | 未检出人脸的帧数（默认须为 0） |\n| `source_sha256` | string | 源视频 SHA-256 |\n| `source_fps` / `fps` | float | 源帧率 / 输出帧率 |\n| `target_size` | int[2] \\| null | 目标尺寸 |\n| `quality` | object | 质检指标，见 3.5.4 |\n| `warnings` | string[] | 质检告警列表；为空表示通过 |\n| `contact_sheet_url` | string | 联系表路径 `/v1/assets/contact/{asset_id}` |\n| `contact_step` / `contact_cells` | int | 联系表抽帧步长 / 格子数 |\n\n```json\n{\n  \"asset_id\": \"host_a_idle_1080\", \"kind\": \"avatar\", \"frames\": 125,\n  \"width\": 1080, \"height\": 1920, \"hd_ready\": true, \"img_size\": 256,\n  \"missing_face_frames\": 0, \"source_sha256\": \"...\",\n  \"source_fps\": 25.0, \"fps\": 25.0, \"target_size\": [1080, 1920],\n  \"quality\": {\"frames\": 125, \"width\": 1080, \"height\": 1920, \"fps\": 25.0,\n              \"hd_ready\": true, \"duration_sec\": 5.0, \"face_found_frames\": 125,\n              \"face_width_ratio_mean\": 0.31, \"face_width_ratio_min\": 0.28,\n              \"face_height_ratio_mean\": 0.34, \"face_box_jitter_mean\": 0.002,\n              \"face_size_jitter_mean\": 0.001, \"frame_diff_mean\": 0.003,\n              \"frame_diff_p95\": 0.008, \"brightness_std\": 0.002,\n              \"brightness_jump_mean\": 0.0007, \"brightness_jump_p95\": 0.002,\n              \"face_drift_mean\": 0.01},\n  \"warnings\": [],\n  \"contact_sheet_url\": \"/v1/assets/contact/host_a_idle_1080\",\n  \"contact_step\": 5, \"contact_cells\": 25\n}\n```\n\n**音色素材（`kind=voice`）**\n\n| 字段 | 类型 | 说明 |\n|---|---|---|\n| `asset_id` / `kind` | string | 素材 ID / `\"voice\"` |\n| `refaudio` | string | **`voice:<asset_id>`**，直接用于 `POST /v1/shops` 的 `refaudio` 或 `speak.tts.ref_file` |\n| `duration` | float | 参考录音时长（秒），要求 5–60 秒 |\n| `sample_rate` | int | 固定 `16000` |\n| `rms` / `peak` / `voiced_ratio` | float | 音量/峰值/有效语音占比（用于质量复核） |\n| `sha256` | string | 源音频 SHA-256 |\n| `registered` | bool | 是否成功注册到常驻音色服务 |\n| `register_error` | string | 注册失败原因（正常为空） |\n\n```json\n{\"asset_id\": \"host_a_voice\", \"kind\": \"voice\", \"refaudio\": \"voice:host_a_voice\",\n \"duration\": 12.4, \"sample_rate\": 16000, \"rms\": 0.031, \"peak\": 0.72,\n \"voiced_ratio\": 0.68, \"sha256\": \"...\", \"registered\": true, \"register_error\": \"\"}\n```\n\n#### 3.5.4 质检指标与告警阈值\n\n`quality` 与 `warnings` 同时写入任务结果和素材 `manifest.json`。指标用于诊断；**只有 `strict=true` 时告警才导致任务失败**；人脸缺失在默认模式下直接失败。\n\n| 指标 | 含义 | 告警阈值 |\n|---|---|---|\n| `face_width_ratio_mean` / `_min` | 人脸宽度占画面比例 | 均值 < 0.16 或最小 < 0.10 |\n| `frame_diff_mean` / `_p95` | 相邻帧差异（idle 应静止） | `avatar` 均值 > 0.02 或 p95 > 0.06 |\n| `brightness_jump_mean` / `_p95` | 相邻帧亮度跳变（闪烁） | 均值 > 0.008 或 p95 > 0.025 |\n| `face_box_jitter_mean` | 人脸框位置抖动 | > 0.03 |\n| `face_drift_mean` | 上半脸外观漂移（身份漂移） | > 0.15 |\n| `duration_sec` | 归一化后时长 | `avatar` <2.5s 或 >8s；`action_pack` <8s 或 >35s |\n\n**失败示例**：`{\"code\":-1,\"msg\":\"quality check failed: brightness flicker detected ...\"}`、`face detection failed on 11 frames, first=[50,51,...]`、`asset exceeds memory limit 3072MB at 519 frames (1080x1920); shorten the clip (trim_seconds), build at 720x1280, or raise LIVE_ASSET_MAX_MB`。\n\n#### 3.5.5 源素材硬约束\n\n| 类型 | 要求 |\n|---|---|\n| `avatar` | 竖屏、建议 **1080×1920**（最低 720×1280）、25fps、3–6 秒 MP4(H.264)；半身正脸、脸宽 ≥ 1/4 画面、全程静止、纯色背景均匀光 |\n| `action_pack` | 与主形象**同一主播/机位/服装/灯光/分辨率**，连续录「空手待机 → 拿起商品 → 持握展示 → 放回桌面 → 回到待机」约 20–25 秒（AI 生成 15 秒亦可）；手与商品全程不挡脸 |\n| `voice` | 单一说话人、安静无回声、无背景音乐、正常语速；WAV/MP3/M4A/OGG/FLAC/AAC/OPUS，≤20 MB，5–60 秒（推荐 10–30 秒）；有效语音占比 ≥30%、RMS ≥0.005、无削波；**克隆真人声音须取得本人授权** |\n| AI 生成视频 | 每帧完整可见正脸、固定机位无切镜/运镜、无字幕/水印/多人物、人物与服装背景光线稳定、商品外观与所讲 SKU 一致；建议图生视频锁 seed + `strict=true`（详见 `AVATAR_VIDEO_SPEC.md` 与 `docs/ORCHESTRATOR_API.md` 2.6.1） |\n\n> 队列上限 20 个任务、任务历史保留最近 100 个；单套视频 ≤2000 帧且内存 ≤3072 MB（1080×1920 约 19 秒动作包上限）。\n\n---",
+        "operationId": "buildAsset",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "asset_id",
+                  "kind"
+                ],
+                "properties": {
+                  "asset_id": {
+                    "$ref": "#/components/schemas/AssetId"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "avatar",
+                      "action_pack",
+                      "voice"
+                    ],
+                    "default": "avatar"
+                  },
+                  "video": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "视频文件字段（也接受 file；voice 接受 audio）"
+                  },
+                  "audio": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "参考录音文件字段（kind=voice）"
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "方式 B 的 https 签名链接"
+                  },
+                  "sha256": {
+                    "$ref": "#/components/schemas/Sha256"
+                  },
+                  "fps": {
+                    "type": "number",
+                    "default": 25,
+                    "description": "目标帧率，自动重采样"
+                  },
+                  "target_size": {
+                    "type": "string",
+                    "example": "1080x1920",
+                    "description": "目标尺寸，等比缩放居中裁剪；base_avatar 存在时默认继承其尺寸"
+                  },
+                  "trim_seconds": {
+                    "type": "number",
+                    "default": 0,
+                    "description": "只取前 N 秒"
+                  },
+                  "strict": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "质检告警非空时直接失败"
+                  },
+                  "base_avatar": {
+                    "type": "string",
+                    "description": "主形象 asset_id，强制 shape 校验并继承尺寸"
+                  },
+                  "img_size": {
+                    "type": "integer",
+                    "default": 256
+                  },
+                  "pads": {
+                    "type": "string",
+                    "example": "[0,10,0,0]",
+                    "description": "人脸框扩展，JSON 数组字符串"
+                  },
+                  "sample_step": {
+                    "type": "integer",
+                    "default": 1
+                  },
+                  "contact_step": {
+                    "type": "integer",
+                    "description": "联系表抽帧间隔"
+                  },
+                  "allow_missing_face": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "nosmooth": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            },
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuildAssetJsonRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "任务已入队",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/OkEnvelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/BuildJob"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "queued": {
+                    "summary": "任务已入队",
+                    "value": {
+                      "code": 0,
+                      "msg": "ok",
+                      "data": {
+                        "job_id": "build_3c03f59948b1",
+                        "status": "queued",
+                        "progress": 0,
+                        "asset_id": "host_a_idle_1080",
+                        "kind": "avatar",
+                        "created_at": 1798110530,
+                        "finished_at": 0,
+                        "result": null,
+                        "error": ""
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/assets/jobs": {
+      "post": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "查询素材生成任务（get / list）",
+        "operationId": "queryBuildJobs",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "get",
+                      "list"
+                    ],
+                    "default": "get"
+                  },
+                  "job_id": {
+                    "type": "string",
+                    "description": "action=get 时必填"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "default": 20,
+                    "minimum": 1,
+                    "maximum": 100
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "单任务返回 BuildJob；list 返回 {jobs: [BuildJob]}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/OkEnvelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "oneOf": [
+                            {
+                              "$ref": "#/components/schemas/BuildJob"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "jobs": {
+                                  "type": "array",
+                                  "items": {
+                                    "$ref": "#/components/schemas/BuildJob"
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "done_video": {
+                    "summary": "任务完成（视频）",
+                    "value": {
+                      "code": 0,
+                      "msg": "ok",
+                      "data": {
+                        "job_id": "build_3c03f59948b1",
+                        "status": "done",
+                        "progress": 100,
+                        "asset_id": "host_a_idle_1080",
+                        "kind": "avatar",
+                        "created_at": 1798110530,
+                        "finished_at": 1798110562,
+                        "error": "",
+                        "result": {
+                          "asset_id": "host_a_idle_1080",
+                          "kind": "avatar",
+                          "frames": 125,
+                          "width": 1080,
+                          "height": 1920,
+                          "hd_ready": true,
+                          "img_size": 256,
+                          "missing_face_frames": 0,
+                          "source_fps": 25.0,
+                          "fps": 25.0,
+                          "warnings": [],
+                          "contact_sheet_url": "/v1/assets/contact/host_a_idle_1080",
+                          "contact_step": 5,
+                          "contact_cells": 25
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "description": "### 3.6 任务查询 `POST /v1/assets/jobs` 与 `GET /v1/assets/jobs/{job_id}`\n\n**能力**：轮询异步素材生成任务的状态、进度与结果。\n\n`POST /v1/assets/jobs` 请求参数：\n\n| 字段 | 类型 | 必填 | 默认 | 说明 |\n|---|---|---|---|---|\n| `action` | string | 否 | `get` | `get`（查单个）/ `list`（查列表） |\n| `job_id` | string | `get` 必填 | — | 3.5 返回的 `job_id`；不存在返回 404 |\n| `limit` | int | `list` 可选 | `20` | 返回最近 N 条，范围 1–100 |\n\n`GET /v1/assets/jobs/{job_id}` 等价于 `{\"action\":\"get\",\"job_id\":\"...\"}`。\n\n**返回（`data`）**：单任务时返回 3.5.2 的任务对象；`list` 时返回 `{\"jobs\": [任务对象, ...]}`。\n\n```bash\ncurl -s -H \"X-Gateway-Token: <TOKEN>\" \\\n  -X POST http://127.0.0.1:18020/v1/assets/jobs \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"action\":\"get\",\"job_id\":\"build_3c03f59948b1\"}'\n```\n\n建议轮询间隔 2–5 秒；`status` 为终态 `done` 或 `failed` 时停止轮询。`failed` 时读取 `error` 字段驱动自动重试或人工介入。\n\n---"
+      }
+    },
+    "/v1/assets/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "查询单个素材生成任务（等价于 POST /v1/assets/jobs get）",
+        "operationId": "getBuildJob",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/OkEnvelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/BuildJob"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "done_voice": {
+                    "summary": "任务完成（音色）",
+                    "value": {
+                      "code": 0,
+                      "msg": "ok",
+                      "data": {
+                        "job_id": "build_9a1b2c3d4e5f",
+                        "status": "done",
+                        "progress": 100,
+                        "asset_id": "host_a_voice",
+                        "kind": "voice",
+                        "error": "",
+                        "result": {
+                          "asset_id": "host_a_voice",
+                          "kind": "voice",
+                          "refaudio": "voice:host_a_voice",
+                          "duration": 12.4,
+                          "sample_rate": 16000,
+                          "registered": true,
+                          "register_error": ""
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "description": "### 3.6 任务查询 `POST /v1/assets/jobs` 与 `GET /v1/assets/jobs/{job_id}`\n\n**能力**：轮询异步素材生成任务的状态、进度与结果。\n\n`POST /v1/assets/jobs` 请求参数：\n\n| 字段 | 类型 | 必填 | 默认 | 说明 |\n|---|---|---|---|---|\n| `action` | string | 否 | `get` | `get`（查单个）/ `list`（查列表） |\n| `job_id` | string | `get` 必填 | — | 3.5 返回的 `job_id`；不存在返回 404 |\n| `limit` | int | `list` 可选 | `20` | 返回最近 N 条，范围 1–100 |\n\n`GET /v1/assets/jobs/{job_id}` 等价于 `{\"action\":\"get\",\"job_id\":\"...\"}`。\n\n**返回（`data`）**：单任务时返回 3.5.2 的任务对象；`list` 时返回 `{\"jobs\": [任务对象, ...]}`。\n\n```bash\ncurl -s -H \"X-Gateway-Token: <TOKEN>\" \\\n  -X POST http://127.0.0.1:18020/v1/assets/jobs \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"action\":\"get\",\"job_id\":\"build_3c03f59948b1\"}'\n```\n\n建议轮询间隔 2–5 秒；`status` 为终态 `done` 或 `failed` 时停止轮询。`failed` 时读取 `error` 字段驱动自动重试或人工介入。\n\n---"
+      }
+    },
+    "/v1/assets/contact/{asset_id}": {
+      "get": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "下载带帧号的抽帧联系表（JPEG），用于标定动作帧号",
+        "operationId": "getContactSheet",
+        "parameters": [
+          {
+            "name": "asset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/AssetId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "联系表图片",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "description": "### 3.7 帧号联系表 `GET /v1/assets/contact/{asset_id}`\n\n**能力**：获取带 `#帧号` 标注的抽帧联系表 JPEG，用于核对动作时间轴并标定 `action_pack.bounds` 与 `lower_start`。\n\n| 参数 | 位置 | 说明 |\n|---|---|---|\n| `asset_id` | path | 已生成/同步的素材 ID，正则同 1.5 |\n| `X-Gateway-Token` | header | 必填 |\n\n**返回**：`200 image/jpeg`（`Cache-Control: no-cache`）；素材不存在返回 `404 {\"code\":-1,\"msg\":\"contact sheet not found\"}`。\n\n联系表抽帧步长见生成结果 `contact_step`（可用 `contact_step` 参数调密）。帧号即 25fps 下的帧索引：`帧号 = 秒数 × 25`。例如 15 秒动作按固定时间轴生成时，可直接用 `bounds:[50,88,250,288]`、`lower_start:250`，仍建议用联系表复核。\n\n---"
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "tags": [
+          "Events"
+        ],
+        "summary": "SSE 事件流（可选 shop_id 过滤）",
+        "description": "### 3.8 SSE 事件流 `GET /v1/events`\n\n**能力**：以 Server-Sent Events 实时接收所有店铺（或指定店铺）的事件，作为 Webhook 的替代或冗余通道。\n\n| 参数 | 位置 | 必填 | 说明 |\n|---|---|---|---|\n| `shop_id` | query | 否 | 只推送该店铺事件；不传推送全部 |\n| `X-Gateway-Token` | header | 是 | 鉴权 |\n\n**响应头**：`Content-Type: text/event-stream`、`Cache-Control: no-cache`、`Connection: keep-alive`。\n\n**帧格式**：\n- 连接建立即发送就绪帧：`event: ready\\ndata: {}\\n\\n`\n- 事件帧：`data: {\"event\":\"...\",\"shop_id\":\"...\",...}\\n\\n`\n- 15 秒无事件发送注释保活：`: keepalive\\n\\n`\n\n每个 SSE 连接拥有独立订阅队列，多消费方互不影响。事件结构见第 4 节。\n\n---",
+        "operationId": "subscribeEvents",
+        "parameters": [
+          {
+            "name": "shop_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "GatewayToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Gateway-Token"
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "参数或素材校验失败",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "examples": {
+              "error": {
+                "summary": "错误示例",
+                "value": {
+                  "code": -1,
+                  "msg": "forbidden: invalid token"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "非 loopback 来源或 token 无效",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "examples": {
+              "error": {
+                "summary": "错误示例",
+                "value": {
+                  "code": -1,
+                  "msg": "forbidden: invalid token"
+                }
+              }
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "店铺或任务不存在",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "examples": {
+              "error": {
+                "summary": "错误示例",
+                "value": {
+                  "code": -1,
+                  "msg": "forbidden: invalid token"
+                }
+              }
+            }
+          }
+        }
+      },
+      "BadGateway": {
+        "description": "内部渲染/转推服务异常",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "examples": {
+              "error": {
+                "summary": "错误示例",
+                "value": {
+                  "code": -1,
+                  "msg": "forbidden: invalid token"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "OkEnvelope": {
+        "type": "object",
+        "required": [
+          "code",
+          "msg"
+        ],
+        "properties": {
+          "code": {
+            "type": "integer",
+            "enum": [
+              0
+            ]
+          },
+          "msg": {
+            "type": "string",
+            "example": "ok"
+          },
+          "data": {
+            "description": "各接口业务数据"
+          }
+        }
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": [
+          "code",
+          "msg"
+        ],
+        "properties": {
+          "code": {
+            "type": "integer",
+            "enum": [
+              -1
+            ]
+          },
+          "msg": {
+            "type": "string"
+          }
+        }
+      },
+      "AssetId": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,60}$"
+      },
+      "ShopId": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,40}$"
+      },
+      "RequestId": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.:-]{1,80}$"
+      },
+      "Sha256": {
+        "type": "string",
+        "pattern": "^[0-9a-fA-F]{64}$"
+      },
+      "ActionPack": {
+        "type": "object",
+        "required": [
+          "avatar",
+          "bounds"
+        ],
+        "properties": {
+          "avatar": {
+            "$ref": "#/components/schemas/AssetId"
+          },
+          "bounds": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "integer"
+            },
+            "description": "[start, hold_start, hold_end, end]，25fps 帧号"
+          },
+          "lower_start": {
+            "type": "integer"
+          },
+          "step": {
+            "type": "integer",
+            "default": 1
+          }
+        }
+      },
+      "StreamConfig": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "allow_status",
+          "credential"
+        ],
+        "properties": {
+          "session_id": {
+            "type": "integer"
+          },
+          "allow_status": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "example": [
+              0
+            ]
+          },
+          "credential": {
+            "type": "object",
+            "description": "完整 Shopee session API 响应 JSON（仅内存持有，不落盘）"
+          },
+          "allow_production": {
+            "type": "boolean",
+            "default": false
+          },
+          "domain_id": {
+            "type": "integer"
+          }
+        }
+      },
+      "ShopStartRequest": {
+        "type": "object",
+        "required": [
+          "action",
+          "shop_id",
+          "avatar",
+          "refaudio"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start"
+            ]
+          },
+          "shop_id": {
+            "$ref": "#/components/schemas/ShopId"
+          },
+          "avatar": {
+            "$ref": "#/components/schemas/AssetId"
+          },
+          "refaudio": {
+            "type": "string",
+            "description": "EdgeTTS 音色名或 voice:<asset_id>"
+          },
+          "action_pack": {
+            "$ref": "#/components/schemas/ActionPack",
+            "nullable": true
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "callback_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "https Webhook 地址"
+          },
+          "callback_token": {
+            "type": "string"
+          },
+          "push_url": {
+            "type": "string",
+            "description": "可选，默认内部 WHIP 地址"
+          },
+          "stream_config": {
+            "$ref": "#/components/schemas/StreamConfig"
+          }
+        }
+      },
+      "ShopStopRequest": {
+        "type": "object",
+        "required": [
+          "action",
+          "shop_id"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "stop"
+            ]
+          },
+          "shop_id": {
+            "$ref": "#/components/schemas/ShopId"
+          }
+        }
+      },
+      "ShopUpdateRequest": {
+        "type": "object",
+        "required": [
+          "action",
+          "shop_id"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "update"
+            ]
+          },
+          "shop_id": {
+            "$ref": "#/components/schemas/ShopId"
+          },
+          "avatar": {
+            "$ref": "#/components/schemas/AssetId"
+          },
+          "refaudio": {
+            "type": "string"
+          },
+          "action_pack": {
+            "$ref": "#/components/schemas/ActionPack",
+            "nullable": true
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "callback_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "callback_token": {
+            "type": "string"
+          },
+          "stream_config": {
+            "$ref": "#/components/schemas/StreamConfig"
+          }
+        }
+      },
+      "ShopListRequest": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list"
+            ]
+          }
+        }
+      },
+      "CommandBase": {
+        "type": "object",
+        "required": [
+          "shop_id",
+          "cmd",
+          "request_id"
+        ],
+        "properties": {
+          "shop_id": {
+            "$ref": "#/components/schemas/ShopId"
+          },
+          "request_id": {
+            "$ref": "#/components/schemas/RequestId"
+          },
+          "run_id": {
+            "type": "string"
+          }
+        }
+      },
+      "SpeakCommand": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CommandBase"
+          },
+          {
+            "type": "object",
+            "required": [
+              "cmd",
+              "text"
+            ],
+            "properties": {
+              "cmd": {
+                "type": "string",
+                "enum": [
+                  "speak"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "sku_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,60}$"
+              },
+              "interrupt": {
+                "type": "boolean",
+                "default": false
+              },
+              "tts": {
+                "type": "object",
+                "description": "单句音色覆盖，如 {\"ref_file\": \"voice:<asset_id>\"}",
+                "additionalProperties": true
+              }
+            }
+          }
+        ]
+      },
+      "ActionCommand": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CommandBase"
+          },
+          {
+            "type": "object",
+            "required": [
+              "cmd",
+              "action"
+            ],
+            "properties": {
+              "cmd": {
+                "type": "string",
+                "enum": [
+                  "action"
+                ]
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "lift",
+                  "lower"
+                ]
+              },
+              "sku_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,60}$",
+                "description": "必须与店铺 current_sku 一致，否则 409"
+              }
+            }
+          }
+        ]
+      },
+      "InterruptCommand": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CommandBase"
+          },
+          {
+            "type": "object",
+            "required": [
+              "cmd"
+            ],
+            "properties": {
+              "cmd": {
+                "type": "string",
+                "enum": [
+                  "interrupt"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "BuildAssetJsonRequest": {
+        "type": "object",
+        "required": [
+          "asset_id",
+          "kind",
+          "url"
+        ],
+        "properties": {
+          "asset_id": {
+            "$ref": "#/components/schemas/AssetId"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "avatar",
+              "action_pack",
+              "voice"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "fps": {
+            "type": "number",
+            "default": 25
+          },
+          "target_size": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            ]
+          },
+          "trim_seconds": {
+            "type": "number",
+            "default": 0
+          },
+          "strict": {
+            "type": "boolean",
+            "default": false
+          },
+          "base_avatar": {
+            "type": "string"
+          },
+          "img_size": {
+            "type": "integer",
+            "default": 256
+          },
+          "pads": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "sample_step": {
+            "type": "integer",
+            "default": 1
+          },
+          "contact_step": {
+            "type": "integer"
+          },
+          "allow_missing_face": {
+            "type": "boolean",
+            "default": false
+          },
+          "nosmooth": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "BuildJob": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "example": "build_3c03f59948b1"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed"
+            ]
+          },
+          "progress": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "asset_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "finished_at": {
+            "type": "integer"
+          },
+          "result": {
+            "type": "object",
+            "nullable": true,
+            "description": "done 时：视频素材含 frames/width/height/hd_ready/img_size/missing_face_frames/ source_sha256/source_fps/fps/target_size/quality/warnings/contact_sheet_url/ contact_step/contact_cells；voice 素材含 refaudio/duration/sample_rate/rms/peak/ voiced_ratio/sha256/registered/register_error\n",
+            "additionalProperties": true
+          },
+          "error": {
+            "type": "string",
+            "description": "failed 时的错误原因"
+          }
+        }
+      }
+    }
+  }
+}
