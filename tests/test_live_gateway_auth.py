@@ -49,6 +49,10 @@ class GatewayAuthTest(unittest.TestCase):
         self.assertEqual(self.check(req, ALLOW_NETS=nets).status, 403)
         self.assertIsNone(self.check(req, ALLOW_NETS=nets, TRUST_PROXY=True))
 
+    def test_extra_ports_parsing(self):
+        with patch.dict("os.environ", {"LIVE_GATEWAY_EXTRA_PORTS": "18020, 18021 bad"}):
+            self.assertEqual(gw_mod._extra_ports(), [18020, 18021])
+
     def test_oversized_body_rejected(self):
         req = fake_request()
         req.content_length = gw_mod.MAX_BODY + 1

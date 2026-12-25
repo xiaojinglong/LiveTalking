@@ -20,6 +20,7 @@
 #   LT_MODEL_MIRROR=https://...          自建模型镜像/对象存储前缀
 #   LT_CONF_DIR=/etc/supervisor/conf.d   supervisor 配置目录
 #   LT_GATEWAY_BIND=0.0.0.0              编排端直连 HTTP 时设为 0.0.0.0（默认 127.0.0.1）
+#   LT_GATEWAY_EXTRA_PORTS="18020"       额外监听端口（空格分隔），适配云平台的 18020 端口放通
 #   LT_GATEWAY_ALLOW_IPS="1.2.3.4/32"    可选：编排端出口 IP/CIDR 白名单，空格分隔
 #   LT_NO_RESTART=1                      只部署与验收，不重启服务
 # 用法：bash deploy_final.sh
@@ -165,7 +166,7 @@ write_conf lt-live-gateway <<EOF
 [program:lt-live-gateway]
 directory=$LT
 command=$PY -u -m server.live_gateway
-environment=LIVE_GATEWAY_TOKEN="$TOKEN",LIVE_GATEWAY_BIND="${LT_GATEWAY_BIND:-127.0.0.1}",LIVE_GATEWAY_ALLOW_IPS="${LT_GATEWAY_ALLOW_IPS:-}"
+environment=LIVE_GATEWAY_TOKEN="$TOKEN",LIVE_GATEWAY_BIND="${LT_GATEWAY_BIND:-127.0.0.1}",LIVE_GATEWAY_EXTRA_PORTS="${LT_GATEWAY_EXTRA_PORTS:-18020}",LIVE_GATEWAY_ALLOW_IPS="${LT_GATEWAY_ALLOW_IPS:-}"
 autostart=true
 autorestart=true
 startsecs=2

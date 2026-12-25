@@ -654,13 +654,41 @@ def create_app():
     return app, gw
 
 
+def _extra_ports():
+    raw = os.environ.get("LIVE_GATEWAY_EXTRA_PORTS", "")
+    ports = []
+    for part in raw.replace(",", " ").split():
+        try:
+            ports.append(int(part))
+        except ValueError:
+            logger.warning("invalid LIVE_GATEWAY_EXTRA_PORTS entry: %r", part)
+    return ports
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("LIVE_GATEWAY_PORT", "8020"))
+    extra_ports = _extra_ports()
     if BIND_HOST not in ("127.0.0.1", "::1") and not TOKEN:
         raise SystemExit("LIVE_GATEWAY_TOKEN must be set when LIVE_GATEWAY_BIND is not loopback")
-    logger.info(
-        "gateway listening on %s:%d allow_ips=%s trust_proxy=%s",
-        BIND_HOST, port, ALLOW_IPS_RAW or "unrestricted", TRUST_PROXY,
-    )
     app, _gw = create_app()
-    web.run_app(app, host=BIND_HOST, port=port, access_log=None)
+    if extra_ports:
+        async def _serve():
+            runner = web.AppRunner(app, access_log=None)
+            await runner.setup()
+            for p in [port] + extra_ports:
+                site = web.TCPSite(runner, BIND_HOST, p)
+                await site.start()
+                logger.info("gateway listening on %s:%d allow_ips=%s trust_proxy=%s",
+                            BIND_HOST, p, ALLOW_IPS_RAW or "unrestricted", TRUST_PROXY)
+            await asyncio.Event().wait()
+
+        try:
+            asyncio.run(_serve())
+        except KeyboardInterrupt:
+            pass
+    else:
+        logger.info(
+            "gateway listening on %s:%d allow_ips=%s trust_proxy=%s",
+            BIND_HOST, port, ALLOW_IPS_RAW or "unrestricted", TRUST_PROXY,
+        )
+        web.run_app(app, host=BIND_HOST, port=port, access_log=None)
