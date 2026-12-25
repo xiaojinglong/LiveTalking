@@ -4,8 +4,9 @@
   编排服务负责所有数据（商品、话术、脚本、形象/音色映射、Shopee 凭据、评论问答）；
   本网关只做鉴权、白名单校验、幂等、协议映射、事件回传，不产生内容决策、不落盘凭据。
 
-服务默认只监听 127.0.0.1:8020；跨机对接请通过 SSH 隧道 / 内网 VPN / mTLS 反向代理，
-禁止裸暴露公网。LIVE_GATEWAY_TOKEN 必须设置，所有请求需带 X-Gateway-Token。
+监听地址由 LIVE_GATEWAY_BIND 控制（默认 127.0.0.1:8020；需要编排端直接以 HTTP 访问时设为 0.0.0.0，
+并在云平台/防火墙上映射端口）。所有请求必须带 X-Gateway-Token；默认不限来源 IP，
+可用 LIVE_GATEWAY_ALLOW_IPS 限制编排端出口 IP/CIDR（空格或逗号分隔）。绑定非 loopback 时 token 必须设置，禁止无鉴权暴露。
 
 接口：
   GET  /health                  健康检查
@@ -21,6 +22,8 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
+import ipaddress
 import json
 import os
 import re
@@ -40,6 +43,15 @@ ASSET_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,60}")
 MAX_BODY = 32 * 1024 * 1024
 
 TOKEN = os.environ.get("LIVE_GATEWAY_TOKEN", "")
+BIND_HOST = os.environ.get("LIVE_GATEWAY_BIND", "127.0.0.1").strip() or "127.0.0.1"
+ALLOW_IPS_RAW = os.environ.get("LIVE_GATEWAY_ALLOW_IPS", "").strip()
+ALLOW_NETS = []
+for _part in ALLOW_IPS_RAW.replace(",", " ").split():
+    try:
+        ALLOW_NETS.append(ipaddress.ip_network(_part, strict=False))
+    except ValueError:
+        logger.warning("invalid LIVE_GATEWAY_ALLOW_IPS entry: %r", _part)
+TRUST_PROXY = os.environ.get("LIVE_GATEWAY_TRUST_PROXY", "") == "1"
 INTERNAL_BASE = os.environ.get("LIVE_INTERNAL_BASE", "http://127.0.0.1:8010").rstrip("/")
 RELAY_CONTROL = os.environ.get("LIVE_RELAY_CONTROL", "http://127.0.0.1:8030").rstrip("/")
 PUSH_URL_TPL = os.environ.get(
@@ -219,10 +231,19 @@ class Gateway:
     # ── 接口处理 ───────────────────────────────────────────────────────────
 
     async def check_auth(self, request):
-        if request.remote not in ("127.0.0.1", "::1"):
-            return err("forbidden: loopback only", 403)
-        if request.headers.get("X-Gateway-Token") != TOKEN:
+        provided = request.headers.get("X-Gateway-Token", "")
+        if not TOKEN or not hmac.compare_digest(provided, TOKEN):
             return err("forbidden: invalid token", 403)
+        if ALLOW_NETS:
+            remote = request.remote or ""
+            if TRUST_PROXY and request.headers.get("X-Forwarded-For"):
+                remote = request.headers["X-Forwarded-For"].split(",")[0].strip()
+            try:
+                client_ip = ipaddress.ip_address(remote)
+            except ValueError:
+                return err("forbidden: client ip not allowed", 403)
+            if not any(client_ip in net for net in ALLOW_NETS):
+                return err("forbidden: client ip not allowed", 403)
         if request.path != "/v1/assets/build" and request.content_length and request.content_length > MAX_BODY:
             return err("payload too large", 413)
         return None
@@ -635,5 +656,11 @@ def create_app():
 
 if __name__ == "__main__":
     port = int(os.environ.get("LIVE_GATEWAY_PORT", "8020"))
+    if BIND_HOST not in ("127.0.0.1", "::1") and not TOKEN:
+        raise SystemExit("LIVE_GATEWAY_TOKEN must be set when LIVE_GATEWAY_BIND is not loopback")
+    logger.info(
+        "gateway listening on %s:%d allow_ips=%s trust_proxy=%s",
+        BIND_HOST, port, ALLOW_IPS_RAW or "unrestricted", TRUST_PROXY,
+    )
     app, _gw = create_app()
-    web.run_app(app, host="127.0.0.1", port=port, access_log=None)
+    web.run_app(app, host=BIND_HOST, port=port, access_log=None)

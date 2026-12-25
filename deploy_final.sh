@@ -19,6 +19,8 @@
 #   LT_MODEL_BUNDLE_DIR=...              离线模型包目录（优先于联网）
 #   LT_MODEL_MIRROR=https://...          自建模型镜像/对象存储前缀
 #   LT_CONF_DIR=/etc/supervisor/conf.d   supervisor 配置目录
+#   LT_GATEWAY_BIND=0.0.0.0              编排端直连 HTTP 时设为 0.0.0.0（默认 127.0.0.1）
+#   LT_GATEWAY_ALLOW_IPS="1.2.3.4/32"    可选：编排端出口 IP/CIDR 白名单，空格分隔
 #   LT_NO_RESTART=1                      只部署与验收，不重启服务
 # 用法：bash deploy_final.sh
 # ============================================================
@@ -163,7 +165,7 @@ write_conf lt-live-gateway <<EOF
 [program:lt-live-gateway]
 directory=$LT
 command=$PY -u -m server.live_gateway
-environment=LIVE_GATEWAY_TOKEN="$TOKEN"
+environment=LIVE_GATEWAY_TOKEN="$TOKEN",LIVE_GATEWAY_BIND="${LT_GATEWAY_BIND:-127.0.0.1}",LIVE_GATEWAY_ALLOW_IPS="${LT_GATEWAY_ALLOW_IPS:-}"
 autostart=true
 autorestart=true
 startsecs=2
@@ -236,5 +238,6 @@ wait_http "音色服务" "http://127.0.0.1:8021/health" "X-Gateway-Token: $TOKEN
 wait_http "数字人进程" "http://127.0.0.1:8010/index.html" || FAILED=1
 [ "$FAILED" = "0" ] && echo "==== 部署完成，全部服务在线 ====" || { echo "!! 有服务未就绪，请查看 $LOG_DIR 与 supervisorctl status"; exit 1; }
 echo "注意：音色服务首次加载 VoxCPM2 需约 3 分钟，期间 /health 返回 loading=true，随后自动就绪。"
-echo "编排网关地址：http://127.0.0.1:8020（跨机用 ssh -N -L 18020:127.0.0.1:8020 <host>）"
+echo "编排网关监听：${LT_GATEWAY_BIND:-127.0.0.1}:8020"
+echo "直连方式：云平台将 8020 映射到公网/内网端口后，编排端直接请求 http://<入口域名>:<映射端口> + X-Gateway-Token"
 echo "token 文件：$TOKEN_FILE"
