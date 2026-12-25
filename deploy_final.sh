@@ -195,7 +195,7 @@ write_conf lt-multi-relay <<EOF
 directory=$LT
 command=$PY -u -m server.multi_relay_daemon --shops-config $LT/data/private/shops_relay.json --control-port 8030
 environment=LIVE_GATEWAY_TOKEN="$TOKEN"
-autostart=false
+autostart=true
 autorestart=true
 startsecs=3
 stopasgroup=true
