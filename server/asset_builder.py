@@ -43,9 +43,11 @@ from server.asset_sync import CACHE_ROOT, MAX_BYTES, _allowed_host, _evict_lru
 CONTACT_ROOT = Path(os.environ.get("LIVE_ASSET_CONTACT_DIR", "./data/cache/contacts"))
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,60}")
 MAX_FRAMES = int(os.environ.get("LIVE_ASSET_MAX_FRAMES", "2000"))
-# 单套素材加载到内存的上限：1080×1920 每帧约 6.2MB，15 秒动作包 375 帧约 2.3GB。
-# 默认 3072MB，避免编排端上传超长高清视频把执行端内存打满（多店同时加载更危险）。
-MAX_ASSET_MEMORY_MB = int(os.environ.get("LIVE_ASSET_MAX_MB", "3072"))
+# 运行时 wav2lip 会把 full_imgs 全量加载进内存：1080×1920 每帧约 6.2MB，
+# 25 秒@25fps 约 3.9GB。默认 6144MB 适配 48GB GPU 实例，仍防超长高清素材拖垮多店直播。
+# 构建阶段改为逐帧落盘，不再把整段视频缓存在内存里。
+MAX_ASSET_MEMORY_MB = int(os.environ.get("LIVE_ASSET_MAX_MB", "6144"))
+MAX_ASSET_DISK_MB = int(os.environ.get("LIVE_ASSET_MAX_DISK_MB", "4096"))
 MAX_QUEUE = int(os.environ.get("LIVE_ASSET_BUILD_QUEUE", "20"))
 BUILD_DEVICE = os.environ.get("LIVE_ASSET_BUILD_DEVICE", "")
 DEFAULT_IMG_SIZE = int(os.environ.get("LIVE_ASSET_IMG_SIZE", "256"))
@@ -190,6 +192,47 @@ def _fit_frame(frame, size):
     resized = cv2.resize(frame, (nw, nh), interpolation=interp)
     x0, y0 = (nw - tw) // 2, (nh - th) // 2
     return np.ascontiguousarray(resized[y0:y0 + th, x0:x0 + tw])
+
+
+class _DiskFrameStore:
+    """逐帧落盘的帧序列：对外兼容 list 的 len/索引/切片/迭代，构建峰值内存只有一批帧。
+
+    1080×1920 每帧约 6.2MB，若把整段动作包缓存在内存，20 秒就会撞上 3GB；
+    落盘后由人脸检测、质检、联系表按需读取，构建峰值降到 ~100MB。
+    """
+
+    def __init__(self, full_dir: Path):
+        self.full_dir = full_dir
+        self.count = 0
+        self.shape = None
+
+    def append(self, frame) -> int:
+        path = self.full_dir / f"{self.count:08d}.png"
+        if not cv2.imwrite(str(path), frame, [int(cv2.IMWRITE_PNG_COMPRESSION), 1]):
+            raise ValueError(f"failed to write frame {self.count}")
+        if self.shape is None:
+            self.shape = frame.shape
+        self.count += 1
+        return path.stat().st_size
+
+    def __len__(self):
+        return self.count
+
+    def __getitem__(self, key):
+        def _read(idx: int):
+            if idx < 0 or idx >= self.count:
+                raise IndexError(idx)
+            img = cv2.imread(str(self.full_dir / f"{idx:08d}.png"))
+            if img is None:
+                raise ValueError(f"failed to read frame {idx}")
+            return img
+        if isinstance(key, slice):
+            return [_read(i) for i in range(*key.indices(self.count))]
+        return _read(key)
+
+    def __iter__(self):
+        for i in range(self.count):
+            yield self[i]
 
 
 def _quality_metrics(frames, predictions, fps: float, kind: str):
@@ -357,74 +400,6 @@ def build_asset(
         if progress:
             progress(int(pct))
 
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise ValueError("cannot open video file")
-    src_fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
-    if not math.isfinite(src_fps) or src_fps <= 0.1 or src_fps > 240.0:
-        src_fps = 0.0
-    max_out = MAX_FRAMES
-    if trim_seconds > 0:
-        max_out = min(max_out, max(1, int(round(trim_seconds * fps))))
-    frames = []
-    src_index = 0
-    next_keep = 0.0
-    mem_limit = MAX_ASSET_MEMORY_MB * 1024 * 1024
-    mem_bytes = 0
-
-    def _append(frame):
-        nonlocal mem_bytes
-        mem_bytes += int(frame.nbytes)
-        if mem_bytes > mem_limit:
-            h, w = frame.shape[:2]
-            raise ValueError(
-                f"asset exceeds memory limit {MAX_ASSET_MEMORY_MB}MB at {len(frames) + 1} frames "
-                f"({w}x{h}); shorten the clip (trim_seconds), build at 720x1280, "
-                f"or raise LIVE_ASSET_MAX_MB")
-        frames.append(frame)
-
-    try:
-        while len(frames) < max_out:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            if src_fps and abs(src_fps - fps) > 0.05:
-                t = src_index / src_fps
-                eps = 0.5 / src_fps
-                src_index += 1
-                if t + eps < next_keep:
-                    continue
-                while t + eps >= next_keep and len(frames) < max_out:
-                    _append(_fit_frame(frame, target_px) if target_px else frame)
-                    next_keep += 1.0 / fps
-            else:
-                _append(_fit_frame(frame, target_px) if target_px else frame)
-                src_index += 1
-    finally:
-        cap.release()
-    fps_effective = fps if (src_fps == 0.0 or abs(src_fps - fps) > 0.05) else src_fps
-    if sample_step > 1:
-        frames = frames[::sample_step]
-        fps_effective = fps_effective / sample_step
-    if not frames:
-        raise ValueError("no frames read from video")
-    _p(25)
-
-    device = BUILD_DEVICE or ("cuda" if _cuda_available() else "cpu")
-    predictions = _detect_faces(frames, device=device, nosmooth=bool(nosmooth))
-    if len(predictions) != len(frames):
-        raise ValueError("face detection length mismatch")
-    _p(65)
-
-    missing = [i for i, rect in enumerate(predictions) if rect is None]
-    if missing and not allow_missing_face:
-        raise ValueError(
-            f"face detection failed on {len(missing)} frames, first={missing[:20]} "
-            f"(visible face required on every frame; avoid hands/objects covering the face or turning away)")
-    quality, warnings = _quality_metrics(frames, predictions, fps_effective, kind)
-    if strict and warnings:
-        raise ValueError("quality check failed: " + "; ".join(warnings))
-
     pady1, pady2, padx1, padx2 = map(int, pads)
     tmp_dir = CACHE_ROOT / (".tmp_build_" + asset_id)
     full_dir = tmp_dir / "full_imgs"
@@ -433,72 +408,159 @@ def build_asset(
         shutil.rmtree(tmp_dir)
     full_dir.mkdir(parents=True)
     face_dir.mkdir(parents=True)
+    frames = _DiskFrameStore(full_dir)
+    committed = False
+    try:
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            raise ValueError("cannot open video file")
+        src_fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+        if not math.isfinite(src_fps) or src_fps <= 0.1 or src_fps > 240.0:
+            src_fps = 0.0
+        max_out = MAX_FRAMES
+        if trim_seconds > 0:
+            max_out = min(max_out, max(1, int(round(trim_seconds * fps))))
+        src_index = 0
+        next_keep = 0.0
+        mem_limit = MAX_ASSET_MEMORY_MB * 1024 * 1024
+        disk_limit = MAX_ASSET_DISK_MB * 1024 * 1024
+        mem_bytes = 0
+        disk_bytes = 0
+        kept = 0
 
-    coords = []
-    for idx, (rect, frame) in enumerate(zip(predictions, frames)):
-        if rect is None:
-            rect = [0, 0, frame.shape[1], frame.shape[0]]
-        y1 = max(0, int(rect[1]) - pady1)
-        y2 = min(frame.shape[0], int(rect[3]) + pady2)
-        x1 = max(0, int(rect[0]) - padx1)
-        x2 = min(frame.shape[1], int(rect[2]) + padx2)
-        if y2 <= y1 or x2 <= x1:
-            raise ValueError(f"invalid face box at frame {idx}")
-        name = f"{idx:08d}.png"
-        cv2.imwrite(str(full_dir / name), frame)
-        crop = frame[y1:y2, x1:x2]
-        cv2.imwrite(str(face_dir / name), cv2.resize(crop, (int(img_size), int(img_size))))
-        coords.append((y1, y2, x1, x2))
-    with open(tmp_dir / "coords.pkl", "wb") as f:
-        pickle.dump(coords, f)
-    _p(85)
+        def _append(frame):
+            nonlocal kept, mem_bytes, disk_bytes
+            should_write = (kept % sample_step == 0)
+            kept += 1
+            if not should_write:
+                return
+            h, w = frame.shape[:2]
+            # 构建期逐帧落盘，这里累计的是开播时 wav2lip 全量加载这套素材的内存预算
+            mem_bytes += int(frame.nbytes)
+            if mem_bytes > mem_limit:
+                sec_hint = (frames.count + 1) / float(fps)
+                raise ValueError(
+                    f"asset exceeds runtime memory budget {MAX_ASSET_MEMORY_MB}MB at "
+                    f"{frames.count + 1} frames ({w}x{h}, ~{sec_hint:.1f}s at {fps:g}fps); "
+                    f"shorten the clip (trim_seconds), build at 720x1280, "
+                    f"or raise LIVE_ASSET_MAX_MB")
+            written = frames.append(frame)
+            disk_bytes += written
+            if disk_bytes > disk_limit:
+                raise ValueError(
+                    f"asset exceeds disk budget {MAX_ASSET_DISK_MB}MB at {frames.count} frames "
+                    f"({w}x{h}); shorten the clip (trim_seconds), build at 720x1280, "
+                    f"or raise LIVE_ASSET_MAX_DISK_MB")
 
-    if base_shapes is not None:
-        base_full, base_face = base_shapes
-        if frames[0].shape != base_full:
+        try:
+            while frames.count < max_out:
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                if src_fps and abs(src_fps - fps) > 0.05:
+                    t = src_index / src_fps
+                    eps = 0.5 / src_fps
+                    src_index += 1
+                    if t + eps < next_keep:
+                        continue
+                    while t + eps >= next_keep and frames.count < max_out:
+                        _append(_fit_frame(frame, target_px) if target_px else frame)
+                        next_keep += 1.0 / fps
+                else:
+                    _append(_fit_frame(frame, target_px) if target_px else frame)
+                    src_index += 1
+        finally:
+            cap.release()
+        fps_effective = fps if (src_fps == 0.0 or abs(src_fps - fps) > 0.05) else src_fps
+        if sample_step > 1:
+            fps_effective = fps_effective / sample_step
+        if frames.count == 0:
+            raise ValueError("no frames read from video")
+        _p(25)
+
+        device = BUILD_DEVICE or ("cuda" if _cuda_available() else "cpu")
+        predictions = _detect_faces(frames, device=device, nosmooth=bool(nosmooth))
+        if len(predictions) != len(frames):
+            raise ValueError("face detection length mismatch")
+        _p(65)
+
+        missing = [i for i, rect in enumerate(predictions) if rect is None]
+        if missing and not allow_missing_face:
             raise ValueError(
-                f"frame size {frames[0].shape} != base_avatar {base_full}; "
-                f"omit target_size or set it to match the base avatar")
-        face0 = cv2.imread(str(face_dir / "00000000.png"))
-        if face0.shape != base_face:
-            raise ValueError(f"face size {face0.shape} != base_avatar {base_face}")
+                f"face detection failed on {len(missing)} frames, first={missing[:20]} "
+                f"(visible face required on every frame; avoid hands/objects covering the face or turning away)")
+        quality, warnings = _quality_metrics(frames, predictions, fps_effective, kind)
+        if strict and warnings:
+            raise ValueError("quality check failed: " + "; ".join(warnings))
 
-    sheet = _make_contact_sheet(frames, CONTACT_ROOT / (asset_id + ".jpg"), step=int(contact_step))
-    digest = hashlib.sha256()
-    with open(video_path, "rb") as src:
-        for chunk in iter(lambda: src.read(1024 * 1024), b""):
-            digest.update(chunk)
-    video_sha = digest.hexdigest()
-    (tmp_dir / "manifest.json").write_text(json.dumps({
-        "asset_id": asset_id, "kind": kind, "frames": len(frames),
-        "width": int(frames[0].shape[1]), "height": int(frames[0].shape[0]),
-        "img_size": int(img_size), "pads": list(pads), "sample_step": sample_step,
-        "source_sha256": video_sha, "missing_face_frames": len(missing),
-        "source_fps": round(float(src_fps), 3), "fps": round(float(fps_effective), 3),
-        "target_size": list(target_px) if target_px else None,
-        "trim_seconds": trim_seconds or None,
-        "quality": quality, "warnings": warnings,
-        "base_avatar": base_avatar or None, "built_at": int(time.time()),
-    }, indent=2), encoding="utf-8")
+        coords = []
+        for idx, (rect, frame) in enumerate(zip(predictions, frames)):
+            if rect is None:
+                rect = [0, 0, frame.shape[1], frame.shape[0]]
+            y1 = max(0, int(rect[1]) - pady1)
+            y2 = min(frame.shape[0], int(rect[3]) + pady2)
+            x1 = max(0, int(rect[0]) - padx1)
+            x2 = min(frame.shape[1], int(rect[2]) + padx2)
+            if y2 <= y1 or x2 <= x1:
+                raise ValueError(f"invalid face box at frame {idx}")
+            name = f"{idx:08d}.png"
+            crop = frame[y1:y2, x1:x2]
+            cv2.imwrite(str(face_dir / name), cv2.resize(crop, (int(img_size), int(img_size))))
+            coords.append((y1, y2, x1, x2))
+        with open(tmp_dir / "coords.pkl", "wb") as f:
+            pickle.dump(coords, f)
+        _p(85)
 
-    dest = CACHE_ROOT / asset_id
-    if dest.exists():
-        shutil.rmtree(dest)
-    tmp_dir.rename(dest)
-    _evict_lru(except_id=asset_id)
-    _p(100)
-    return {
-        "asset_id": asset_id, "kind": kind, "frames": len(frames),
-        "width": int(frames[0].shape[1]), "height": int(frames[0].shape[0]),
-        "hd_ready": bool(quality.get("hd_ready")),
-        "img_size": int(img_size), "missing_face_frames": len(missing),
-        "source_sha256": video_sha,
-        "source_fps": round(float(src_fps), 3), "fps": round(float(fps_effective), 3),
-        "target_size": list(target_px) if target_px else None,
-        "quality": quality, "warnings": warnings,
-        "contact_sheet_url": f"/v1/assets/contact/{asset_id}",
-        "contact_step": sheet["step"], "contact_cells": sheet["cells"],
-    }
+        if base_shapes is not None:
+            base_full, base_face = base_shapes
+            if frames.shape != base_full:
+                raise ValueError(
+                    f"frame size {frames.shape} != base_avatar {base_full}; "
+                    f"omit target_size or set it to match the base avatar")
+            face0 = cv2.imread(str(face_dir / "00000000.png"))
+            if face0.shape != base_face:
+                raise ValueError(f"face size {face0.shape} != base_avatar {base_face}")
+
+        sheet = _make_contact_sheet(frames, CONTACT_ROOT / (asset_id + ".jpg"), step=int(contact_step))
+        digest = hashlib.sha256()
+        with open(video_path, "rb") as src:
+            for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                digest.update(chunk)
+        video_sha = digest.hexdigest()
+        (tmp_dir / "manifest.json").write_text(json.dumps({
+            "asset_id": asset_id, "kind": kind, "frames": len(frames),
+            "width": int(frames.shape[1]), "height": int(frames.shape[0]),
+            "img_size": int(img_size), "pads": list(pads), "sample_step": sample_step,
+            "source_sha256": video_sha, "missing_face_frames": len(missing),
+            "source_fps": round(float(src_fps), 3), "fps": round(float(fps_effective), 3),
+            "target_size": list(target_px) if target_px else None,
+            "trim_seconds": trim_seconds or None,
+            "quality": quality, "warnings": warnings,
+            "base_avatar": base_avatar or None, "built_at": int(time.time()),
+        }, indent=2), encoding="utf-8")
+
+        dest = CACHE_ROOT / asset_id
+        if dest.exists():
+            shutil.rmtree(dest)
+        tmp_dir.rename(dest)
+        committed = True
+        _evict_lru(except_id=asset_id)
+        _p(100)
+        return {
+            "asset_id": asset_id, "kind": kind, "frames": len(frames),
+            "width": int(frames.shape[1]), "height": int(frames.shape[0]),
+            "hd_ready": bool(quality.get("hd_ready")),
+            "img_size": int(img_size), "missing_face_frames": len(missing),
+            "source_sha256": video_sha,
+            "source_fps": round(float(src_fps), 3), "fps": round(float(fps_effective), 3),
+            "target_size": list(target_px) if target_px else None,
+            "quality": quality, "warnings": warnings,
+            "contact_sheet_url": f"/v1/assets/contact/{asset_id}",
+            "contact_step": sheet["step"], "contact_cells": sheet["cells"],
+        }
+    finally:
+        if not committed and tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def build_voice(asset_id: str, audio_path: str, progress=None) -> dict:
