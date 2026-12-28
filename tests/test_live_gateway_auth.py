@@ -57,7 +57,8 @@ class GatewayAuthTest(unittest.TestCase):
             self.assertEqual(gw_mod._extra_ports(), [18020, 18021])
 
     def test_cloud_probe_system_stats_needs_no_token(self):
-        app, _ = gw_mod.create_app()
+        with patch.dict("os.environ", {"LIVE_GATEWAY_TOKEN": "secret-token"}):
+            app, _ = gw_mod.create_app()
 
         async def call():
             runner = web.AppRunner(app)
