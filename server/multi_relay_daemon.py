@@ -68,9 +68,11 @@ class ShopRelayWorker:
     def apply_config(self, cfg: dict) -> None:
         """热更新单店运行参数（session_id / domain_id / allow_status 等）并触发重连。"""
         old = self.cfg
+        old_source = self.source
         self.cfg = dict(cfg)
         self.source = cfg.get("source") or self.args.source_template.replace("{shop_id}", self.shop_id)
-        if any(old.get(k) != cfg.get(k) for k in ("session_id", "allow_status", "domain_id", "allow_production")):
+        if (old_source != self.source or
+                any(old.get(k) != cfg.get(k) for k in ("session_id", "allow_status", "domain_id", "allow_production"))):
             self._stop_child()
 
     @property
@@ -249,6 +251,22 @@ class MultiRelayDaemon:
             self.workers[shop_id].set_credential(raw)
         logger.info("[%s] 编排下发 stream_config 已生效（凭据仅内存持有）", shop_id)
 
+    def set_source(self, shop_id: str, source: str = "") -> None:
+        """播放片段时临时切换单店本地 RTSP 源，传空串恢复默认数字人源。"""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", shop_id):
+            raise ValueError("invalid shop_id")
+        if shop_id not in self.workers:
+            raise KeyError(f"未知店铺: {shop_id}")
+        if source and not re.fullmatch(r"rtsp://127\.0\.0\.1:8556/live/[A-Za-z0-9_-]{1,80}", source):
+            raise ValueError("source must be a local RTSP path")
+        w = self.workers[shop_id]
+        cfg = dict(w.cfg)
+        cfg.pop("source", None)
+        if source:
+            cfg["source"] = source
+        w.apply_config(cfg)
+        logger.info("[%s] 临时切换推流源 -> %s", shop_id, w.source)
+
     def stop_shop(self, shop_id: str) -> None:
         self.disabled.add(shop_id)
         w = self.workers.pop(shop_id, None)
@@ -304,6 +322,11 @@ class MultiRelayDaemon:
                         sid = str(body["shop_id"])
                         daemon.stop_shop(sid)
                         return self._reply(200, {"ok": True, "shop_id": sid})
+                    if self.path == "/source":
+                        sid = str(body["shop_id"])
+                        daemon.set_source(sid, str(body.get("source") or ""))
+                        return self._reply(200, {"ok": True, "shop_id": sid,
+                                                 "source": daemon.workers[sid].source})
                     return self._reply(404, {"error": "not found"})
                 except Exception as exc:
                     return self._reply(400, {"error": str(exc)})

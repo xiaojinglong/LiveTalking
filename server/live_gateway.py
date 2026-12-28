@@ -16,6 +16,11 @@
   POST /v1/assets/build         上传原始 MP4 → 生成形象/动作包（异步任务）
   POST /v1/assets/jobs          查询素材生成任务 / 列表
   GET  /v1/assets/contact/{id}  获取带帧号的抽帧联系表
+  POST /v1/clip-assets          登记/上传商品展示片段（旧契约兼容）
+  POST /v1/clips                提交 clip 任务 / action=list（旧契约兼容）
+  GET  /v1/clips/{job_id}       查询 clip 任务（旧契约兼容）
+  GET  /v1/clips/{job_id}/video 下载 clip 成片（旧契约兼容）
+  GET  /v1/clip-playbacks/{rid} 查询 play_clip 播放状态（旧契约兼容）
   GET  /v1/events               事件 SSE（可选 shop_id）
 """
 
@@ -29,6 +34,7 @@ import os
 import re
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -61,6 +67,9 @@ PUSH_URL_TPL = os.environ.get(
     "LIVE_PUSH_URL_TEMPLATE", "http://127.0.0.1:8890/live/{shop_id}/whip"
 )
 CALLBACK_TOKEN = os.environ.get("LIVE_CALLBACK_TOKEN", "")
+CLIP_MAX_BYTES = int(os.environ.get("LIVE_CLIP_MAX_BYTES", str(512 * 1024 * 1024)))
+CLIP_PLAYBACK_MAX_SEC = float(os.environ.get("LIVE_CLIP_PLAYBACK_MAX_SEC", "180"))
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 
 
 def ok(data=None):
@@ -106,20 +115,29 @@ class Gateway:
         self.watchers: dict[str, asyncio.Task] = {}
         self.client: ClientSession | None = None
         self.builder = None
+        self.clips = None
+        self.clip_tasks: set[asyncio.Task] = set()
 
     async def startup(self, app):
         if not TOKEN:
             raise RuntimeError("LIVE_GATEWAY_TOKEN is required")
         self.client = ClientSession()
         from server.asset_builder import AssetBuildQueue
+        from server.clip_manager import ClipManager
         self.builder = AssetBuildQueue()
         await self.builder.start()
+        self.clips = ClipManager()
+        await self.clips.start()
 
     async def cleanup(self, app):
         for t in self.watchers.values():
             t.cancel()
+        for t in list(self.clip_tasks):
+            t.cancel()
         if self.builder:
             await self.builder.stop()
+        if self.clips:
+            await self.clips.stop()
         if self.client:
             await self.client.close()
 
@@ -417,8 +435,9 @@ class Gateway:
             sid = str(body.get("shop_id", ""))
             st = self.shops.get(sid)
             if st is None:
-                return err("unknown shop", 404)
-            cmd = body.get("cmd")
+                # 已注册路由但尚未 start 的店铺属于业务状态冲突，不用 404（避免与路由缺失混淆）
+                return err("unknown shop: call POST /v1/shops start first", 409)
+            cmd = body.get("cmd") or body.get("action")
             rid = str(body.get("request_id") or "")
             run_id = str(body.get("run_id") or st.run_id)
             if not REQ_ID_RE.fullmatch(rid):
@@ -469,10 +488,241 @@ class Gateway:
                     return err(f"interrupt failed: {res}", 502)
                 return ok({"accepted": True, "request_id": rid})
 
+            if cmd == "play_clip":
+                return await self._play_clip(body, sid, st, rid, run_id)
+
             return err("invalid cmd")
         except Exception as exc:
             logger.exception("command endpoint error")
             return err(str(exc), 500)
+
+    # ── 旧契约 clip 兼容接口 ──────────────────────────────────────────────
+
+    @staticmethod
+    def _reply_job(payload: dict, status: int = 200):
+        """双形状返回：data 内为标准结构，顶层同步暴露 job_id/status 兼容旧客户端。"""
+        body = {"code": 0, "msg": "ok", "data": payload}
+        for key in ("job_id", "status", "asset_id", "request_id", "progress", "error", "video_url"):
+            if key in payload:
+                body[key] = payload[key]
+        return web.json_response(body, status=status)
+
+    async def _play_clip(self, body: dict, sid: str, st, rid: str, run_id: str):
+        key = str(body.get("clip_id") or body.get("asset_id") or body.get("clip_asset_id")
+                   or body.get("job_id") or body.get("video_url") or body.get("url") or "")
+        if not key:
+            return err("play_clip requires clip_id/asset_id/job_id/url")
+        clips = self.clips
+        asset = clips.get_asset(key)
+        if asset is None:
+            job = clips.get_job(key)
+            if job is not None:
+                if job.get("status") != "done":
+                    return err(f"clip job is {job.get('status')}", 409)
+                path = clips.video_path(job["job_id"])
+                if path:
+                    asset = clips.get_asset(job.get("asset_id") or "")
+            if asset is None and (key.startswith("https://") or key.startswith("http://")):
+                try:
+                    asset = await clips.register_asset({
+                        "asset_id": "clip_" + rid.replace(":", "_")[:40], "url": key,
+                    })
+                except Exception as exc:
+                    return err(f"clip asset register failed: {exc}", 400)
+        if asset is None:
+            return err(f"clip asset not found: {key[:60]}", 404)
+        duration = float(body.get("duration") or asset.get("duration") or 0)
+        duration = max(0.5, min(duration, CLIP_PLAYBACK_MAX_SEC))
+        mode = os.environ.get("LIVE_CLIP_PLAYBACK_MODE", "record").strip().lower()
+        # 播放片段前打断当前口播，避免与片段原声叠音
+        try:
+            await self._internal("POST", f"{INTERNAL_BASE}/interrupt_talk", {"sessionid": sid})
+        except Exception:
+            pass
+        rec = await clips.playback_start(rid, sid, asset["asset_id"], duration, mode)
+        await self._emit({
+            "event": "clip_playback", "status": "clip_playback_started",
+            "shop_id": sid, "run_id": run_id, "request_id": rid,
+            "asset_id": asset["asset_id"], "duration": duration, "mode": mode,
+            "callback_url": st.callback_url,
+        })
+        if mode == "switch":
+            task = asyncio.create_task(
+                self._play_clip_switch(sid, st, asset, duration, rid, run_id)
+            )
+            self.clip_tasks.add(task)
+            task.add_done_callback(self.clip_tasks.discard)
+        else:
+            task = asyncio.create_task(self._finish_playback_after(rid, duration, run_id, st.callback_url))
+            self.clip_tasks.add(task)
+            task.add_done_callback(self.clip_tasks.discard)
+        out = dict(rec)
+        out.update({"accepted": True, "request_id": rid})
+        return self._reply_job(out, 202)
+
+    async def _finish_playback_after(self, rid: str, duration: float, run_id: str, callback_url: str):
+        await asyncio.sleep(duration)
+        await self.clips.playback_finish(rid, "done")
+        await self._emit({
+            "event": "clip_playback", "status": "clip_playback_done",
+            "request_id": rid, "callback_url": callback_url,
+        })
+
+    async def _play_clip_switch(self, sid: str, st, asset: dict,
+                                duration: float, rid: str, run_id: str):
+        """将单店 Shopee 推流源临时切到片段 RTSP，播完自动恢复数字人源。"""
+        proc = None
+        switched = False
+        try:
+            rtsp = f"rtsp://127.0.0.1:8556/live/{sid}_clip"
+            proc = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-y", "-v", "error", "-re", "-stream_loop", "-1",
+                "-i", asset["path"], "-c", "copy", "-f", "rtsp",
+                "-rtsp_transport", "tcp", rtsp,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.sleep(1.5)
+            code, res = await self._internal("POST", f"{RELAY_CONTROL}/source",
+                                             {"shop_id": sid, "source": rtsp})
+            if code != 200 or not res.get("ok"):
+                raise RuntimeError(f"relay source switch failed: {res}")
+            switched = True
+            await asyncio.sleep(duration)
+            await self.clips.playback_finish(rid, "done")
+            await self._emit({
+                "event": "clip_playback", "status": "clip_playback_done",
+                "shop_id": sid, "run_id": run_id, "request_id": rid,
+                "asset_id": asset["asset_id"], "callback_url": st.callback_url,
+            })
+        except Exception as exc:
+            await self.clips.playback_finish(rid, "failed", str(exc))
+            await self._emit({
+                "event": "clip_playback", "status": "clip_playback_failed",
+                "shop_id": sid, "run_id": run_id, "request_id": rid,
+                "reason": str(exc)[:200], "callback_url": st.callback_url,
+            })
+        finally:
+            if switched:
+                try:
+                    await self._internal("POST", f"{RELAY_CONTROL}/source",
+                                         {"shop_id": sid, "source": ""})
+                except Exception:
+                    logger.warning("failed to restore relay source for shop=%s", sid)
+            if proc is not None and proc.returncode is None:
+                proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5)
+                except asyncio.TimeoutError:
+                    proc.kill()
+
+    async def clip_assets_api(self, request):
+        """POST /v1/clip-assets：上传文件或按签名 URL 登记商品展示片段。"""
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        params = {}
+        try:
+            if request.content_type.startswith("multipart/"):
+                form = await request.post()
+                for k in ("asset_id", "url", "video_url", "file_url", "sha256",
+                          "sku_id", "name", "kind"):
+                    if k in form:
+                        params[k] = str(form[k]).strip()
+                upload = None
+                for field in ("file", "video", "clip"):
+                    cand = form.get(field)
+                    if cand is not None and hasattr(cand, "file"):
+                        upload = cand
+                        break
+                if upload is not None:
+                    suffix = Path(str(getattr(upload, "filename") or "")).suffix.lower()
+                    if suffix not in VIDEO_EXTS:
+                        suffix = ".mp4"
+                    fd, tmp_path = tempfile.mkstemp(prefix="lt_clip_upload_", suffix=suffix)
+                    os.close(fd)
+                    try:
+                        await asyncio.get_event_loop().run_in_executor(
+                            None, self._save_upload, upload.file, tmp_path, CLIP_MAX_BYTES
+                        )
+                    except Exception:
+                        Path(tmp_path).unlink(missing_ok=True)
+                        raise
+                    params["_tmp_file"] = tmp_path
+            else:
+                body = await request.json()
+                if not isinstance(body, dict):
+                    return err("invalid body")
+                params = dict(body)
+            if not params.get("asset_id"):
+                params["asset_id"] = "clip_" + uuid.uuid4().hex[:12]
+            rec = await self.clips.register_asset(params)
+            return self._reply_job(rec, 200)
+        except Exception as exc:
+            return err(str(exc), 400)
+        finally:
+            tmp = params.get("_tmp_file")
+            if tmp and os.path.isfile(tmp):
+                os.remove(tmp)
+
+    async def clip_asset_video_api(self, request):
+        aid = str(request.match_info.get("asset_id") or "")
+        rec = self.clips.get_asset(aid)
+        if rec is None:
+            return err("clip asset not found", 404)
+        return web.FileResponse(rec["path"], headers={"Cache-Control": "no-cache"})
+
+    async def clips_api(self, request):
+        """POST /v1/clips：提交 clip 任务；action=list 返回全部任务（含 UNKNOWN 恢复）。"""
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        try:
+            try:
+                body = await request.json()
+            except ValueError:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
+            if str(body.get("action") or "") == "list":
+                return ok({"jobs": self.clips.list_jobs(int(body.get("limit") or 50))})
+            job = await self.clips.submit(body)
+            return self._reply_job(job, 202)
+        except Exception as exc:
+            return err(str(exc), 400)
+
+    async def clips_list_api(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        return ok({"jobs": self.clips.list_jobs(int(request.query.get("limit") or 50))})
+
+    async def clip_get_api(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        job = self.clips.get_job(str(request.match_info.get("job_id") or ""))
+        if job is None:
+            return err("clip job not found", 404)
+        return self._reply_job(job)
+
+    async def clip_video_api(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        jid = str(request.match_info.get("job_id") or "")
+        path = self.clips.video_path(jid)
+        if path is None:
+            return err("clip video not ready", 404)
+        return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+    async def clip_playback_api(self, request):
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        rec = self.clips.get_playback(str(request.match_info.get("request_id") or ""))
+        if rec is None:
+            return err("clip playback not found", 404)
+        return self._reply_job(rec)
 
     async def assets(self, request):
         guard = await self.check_auth(request)
@@ -663,6 +913,17 @@ class Gateway:
 
 
 @web.middleware
+async def json_error_middleware(request, handler):
+    """未注册路径/错误方法统一返回 JSON，杜绝编排端收到 HTML 404。"""
+    try:
+        return await handler(request)
+    except web.HTTPNotFound:
+        return err(f"route not found: {request.path}", 404)
+    except web.HTTPMethodNotAllowed:
+        return err(f"method not allowed: {request.method} {request.path}", 405)
+
+
+@web.middleware
 async def access_log_middleware(request, handler):
     """结构化访问日志：只记录白名单业务字段，严禁记录 token / 凭据 / 话术正文。"""
     if not ACCESS_LOG:
@@ -715,6 +976,7 @@ def create_app():
     gw = Gateway()
     app = web.Application(client_max_size=BUILD_MAX_BYTES)
     app.middlewares.append(access_log_middleware)
+    app.middlewares.append(json_error_middleware)
     app.on_startup.append(gw.startup)
     app.on_cleanup.append(gw.cleanup)
     app.router.add_get("/health", gw.health)
@@ -726,7 +988,16 @@ def create_app():
     app.router.add_post("/v1/assets/jobs", gw.jobs_api)
     app.router.add_get("/v1/assets/jobs", gw.jobs_list_api)
     app.router.add_get("/v1/assets/jobs/{job_id}", gw.job_get_api)
+    app.router.add_get("/v1/assets/job/{job_id}", gw.job_get_api)
+    app.router.add_get("/v1/assets/build/{job_id}", gw.job_get_api)
     app.router.add_get("/v1/assets/contact/{asset_id}", gw.contact_api)
+    app.router.add_post("/v1/clip-assets", gw.clip_assets_api)
+    app.router.add_get("/v1/clip-assets/{asset_id}/video", gw.clip_asset_video_api)
+    app.router.add_post("/v1/clips", gw.clips_api)
+    app.router.add_get("/v1/clips", gw.clips_list_api)
+    app.router.add_get("/v1/clips/{job_id}", gw.clip_get_api)
+    app.router.add_get("/v1/clips/{job_id}/video", gw.clip_video_api)
+    app.router.add_get("/v1/clip-playbacks/{request_id}", gw.clip_playback_api)
     app.router.add_get("/v1/events", gw.events_api)
 
     async def _start_heartbeat(_app):
