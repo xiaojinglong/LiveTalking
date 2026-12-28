@@ -57,10 +57,8 @@ class GatewayAuthTest(unittest.TestCase):
             self.assertEqual(gw_mod._extra_ports(), [18020, 18021])
 
     def test_cloud_probe_system_stats_needs_no_token(self):
-        with patch.dict("os.environ", {"LIVE_GATEWAY_TOKEN": "secret-token"}):
-            app, _ = gw_mod.create_app()
-
         async def call():
+            app, _ = gw_mod.create_app()
             runner = web.AppRunner(app)
             await runner.setup()
             site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -73,7 +71,8 @@ class GatewayAuthTest(unittest.TestCase):
             finally:
                 await runner.cleanup()
 
-        status, body = asyncio.run(call())
+        with patch.object(gw_mod, "TOKEN", "secret-token"):
+            status, body = asyncio.run(call())
         self.assertEqual(status, 200)
         self.assertIn("system", body)
         self.assertEqual(body["devices"], [])
