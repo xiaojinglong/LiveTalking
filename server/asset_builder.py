@@ -77,15 +77,32 @@ def _detect_faces(frames, device, batch_size=16, nosmooth=False):
     detector = face_detection.FaceAlignment(
         face_detection.LandmarksType._2D, flip_input=False, device=device
     )
+    # s3fd 对不同输入分辨率检出的脸框尺寸有差异（1080p 比 720p 略小），
+    # 会让同一条素材在高清放大后上半脸裁切错位、drift 虚高甚至质检结论翻转。
+    # 统一在短边 <=720 的基准分辨率检测，再把框等比映射回原分辨率。
+    h0, w0 = frames[0].shape[:2]
+    scale = min(1.0, 720.0 / float(min(h0, w0)))
+    scaled = scale < 0.999
+
+    def _prep(frame):
+        if not scaled:
+            return frame
+        return cv2.resize(frame, (max(1, int(round(w0 * scale))),
+                                  max(1, int(round(h0 * scale)))),
+                          interpolation=cv2.INTER_AREA)
+
     try:
         bs = max(1, int(batch_size))
         while True:
             try:
                 predictions = []
                 for i in range(0, len(frames), bs):
-                    predictions.extend(
-                        detector.get_detections_for_batch(np.array(frames[i:i + bs]))
-                    )
+                    batch = np.array([_prep(f) for f in frames[i:i + bs]])
+                    found = detector.get_detections_for_batch(batch)
+                    if scaled:
+                        found = [None if r is None else np.asarray(r, dtype=np.float32) / scale
+                                 for r in found]
+                    predictions.extend(found)
                 break
             except RuntimeError:
                 if bs == 1:
