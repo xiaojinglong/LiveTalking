@@ -64,10 +64,14 @@ class GatewayAuthTest(unittest.TestCase):
             site = web.TCPSite(runner, "127.0.0.1", 0)
             await site.start()
             port = site._server.sockets[0].getsockname()[1]
-            try:
+
+            def do_http():
                 import urllib.request
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/system_stats", timeout=5) as resp:
                     return resp.status, json.load(resp)
+
+            try:
+                return await asyncio.to_thread(do_http)
             finally:
                 await runner.cleanup()
 
