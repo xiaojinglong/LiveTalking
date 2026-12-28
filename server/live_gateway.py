@@ -52,6 +52,9 @@ for _part in ALLOW_IPS_RAW.replace(",", " ").split():
     except ValueError:
         logger.warning("invalid LIVE_GATEWAY_ALLOW_IPS entry: %r", _part)
 TRUST_PROXY = os.environ.get("LIVE_GATEWAY_TRUST_PROXY", "") == "1"
+ACCESS_LOG = os.environ.get("LIVE_GATEWAY_ACCESS_LOG", "1") != "0"
+LOG_FIELDS = ("action", "shop_id", "cmd", "run_id", "request_id", "sku_id",
+              "asset_id", "kind", "job_id")
 INTERNAL_BASE = os.environ.get("LIVE_INTERNAL_BASE", "http://127.0.0.1:8010").rstrip("/")
 RELAY_CONTROL = os.environ.get("LIVE_RELAY_CONTROL", "http://127.0.0.1:8030").rstrip("/")
 PUSH_URL_TPL = os.environ.get(
@@ -631,10 +634,59 @@ class Gateway:
         return resp
 
 
+@web.middleware
+async def access_log_middleware(request, handler):
+    """结构化访问日志：只记录白名单业务字段，严禁记录 token / 凭据 / 话术正文。"""
+    if not ACCESS_LOG:
+        return await handler(request)
+    t0 = time.perf_counter()
+    provided = request.headers.get("X-Gateway-Token", "")
+    token_ok = bool(TOKEN and hmac.compare_digest(provided, TOKEN))
+    detail = ""
+    if request.method == "POST" and "json" in (request.content_type or ""):
+        try:
+            raw = await request.read()
+            if len(raw) <= 65536:
+                obj = json.loads(raw.decode("utf-8"))
+                if isinstance(obj, dict):
+                    parts = [
+                        f"{k}={obj[k]}" for k in LOG_FIELDS
+                        if isinstance(obj.get(k), (str, int, float, bool))
+                        and str(obj[k]) != "" and len(str(obj[k])) <= 80
+                    ]
+                    if parts:
+                        detail = " " + " ".join(parts)
+        except Exception:
+            pass
+    status = 500
+    err_msg = ""
+    try:
+        resp = await handler(request)
+        status = resp.status
+        if status >= 400:
+            try:
+                err_msg = str(json.loads(resp.text).get("msg", ""))[:200]
+            except Exception:
+                pass
+        return resp
+    except web.HTTPException as exc:
+        status = exc.status
+        raise
+    finally:
+        ms = (time.perf_counter() - t0) * 1000
+        print("[GW] %s %s %s %d %.1fms ip=%s token=%s%s%s" % (
+            time.strftime("%Y-%m-%d %H:%M:%S"),
+            request.method, request.path, status, ms,
+            request.remote or "-", "ok" if token_ok else "bad", detail,
+            (" err=" + err_msg) if err_msg else "",
+        ), flush=True)
+
+
 def create_app():
     from server.asset_builder import MAX_BYTES as BUILD_MAX_BYTES
     gw = Gateway()
     app = web.Application(client_max_size=BUILD_MAX_BYTES)
+    app.middlewares.append(access_log_middleware)
     app.on_startup.append(gw.startup)
     app.on_cleanup.append(gw.cleanup)
     app.router.add_get("/health", gw.health)
