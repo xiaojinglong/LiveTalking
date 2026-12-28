@@ -1,8 +1,11 @@
 import asyncio
 import ipaddress
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from aiohttp import web
 
 from server import live_gateway as gw_mod
 
@@ -52,6 +55,27 @@ class GatewayAuthTest(unittest.TestCase):
     def test_extra_ports_parsing(self):
         with patch.dict("os.environ", {"LIVE_GATEWAY_EXTRA_PORTS": "18020, 18021 bad"}):
             self.assertEqual(gw_mod._extra_ports(), [18020, 18021])
+
+    def test_cloud_probe_system_stats_needs_no_token(self):
+        app, _ = gw_mod.create_app()
+
+        async def call():
+            runner = web.AppRunner(app)
+            await runner.setup()
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            port = site._server.sockets[0].getsockname()[1]
+            try:
+                import urllib.request
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/system_stats", timeout=5) as resp:
+                    return resp.status, json.load(resp)
+            finally:
+                await runner.cleanup()
+
+        status, body = asyncio.run(call())
+        self.assertEqual(status, 200)
+        self.assertIn("system", body)
+        self.assertEqual(body["devices"], [])
 
     def test_oversized_body_rejected(self):
         req = fake_request()

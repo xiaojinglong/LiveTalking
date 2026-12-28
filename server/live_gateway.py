@@ -257,6 +257,17 @@ class Gateway:
             return guard
         return ok({"ok": True, "shops": list(self.shops), "ts": int(time.time())})
 
+    async def system_stats(self, request):
+        """云平台对 ComfyUI 模板开放端口的定期健康探针（GET /system_stats）。
+
+        返回只读固定信息，避免平台因 404 判定端口不健康而回收端口映射；
+        不含业务数据、凭据或店铺运行状态。
+        """
+        return web.json_response({
+            "system": {"comfyui_version": "executor", "python_version": "3.12"},
+            "devices": [],
+        })
+
     async def shops_api(self, request):
         guard = await self.check_auth(request)
         if guard:
@@ -690,6 +701,7 @@ def create_app():
     app.on_startup.append(gw.startup)
     app.on_cleanup.append(gw.cleanup)
     app.router.add_get("/health", gw.health)
+    app.router.add_get("/system_stats", gw.system_stats)
     app.router.add_post("/v1/shops", gw.shops_api)
     app.router.add_post("/v1/command", gw.command)
     app.router.add_post("/v1/assets", gw.assets)
