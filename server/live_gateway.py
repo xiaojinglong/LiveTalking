@@ -313,9 +313,12 @@ class Gateway:
 
             if action == "start":
                 params = {}
-                for key in ("avatar", "refaudio", "action_pack"):
+                for key in ("avatar", "refaudio"):
                     if key in body and body[key] is not None:
                         params[key] = body[key]
+                # 显式 action_pack=null 表示空手讲解，不能被过滤掉（否则回退全局动作包）
+                if "action_pack" in body:
+                    params["action_pack"] = body["action_pack"]
                 push_url = body.get("push_url") or PUSH_URL_TPL.replace("{shop_id}", sid)
                 code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
                     "action": "start", "shop_id": sid, "params": params, "push_url": push_url,
@@ -378,7 +381,7 @@ class Gateway:
                 if need_rebuild:
                     full_params = {k: v for k, v in {
                         "avatar": st.avatar, "refaudio": st.refaudio, "action_pack": st.action_pack,
-                    }.items() if v is not None}
+                    }.items() if v is not None or k == "action_pack"}
                     await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {"action": "stop", "shop_id": sid})
                     code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
                         "action": "start", "shop_id": sid, "params": full_params,
