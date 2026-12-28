@@ -71,6 +71,46 @@ class AccessLogTest(unittest.TestCase):
         for secret in ("SECRET_SPEECH_CONTENT", "SECRET_CALLBACK", "SECRET_PUSH_KEY", "secret"):
             self.assertNotIn(secret, line)
 
+    def test_jobs_list_survives_access_log_middleware(self):
+        """回归：中间件读完请求体后，POST /v1/assets/jobs action=list 必须返回 200。"""
+
+        async def run():
+            app, _ = gw_mod.create_app()
+            runner = web.AppRunner(app)
+            await runner.setup()
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            port = site._server.sockets[0].getsockname()[1]
+
+            def do_http():
+                headers = {"Content-Type": "application/json", "X-Gateway-Token": "secret"}
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/v1/assets/jobs",
+                    data=json.dumps({"action": "list"}).encode("utf-8"), headers=headers,
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    post_result = (resp.status, json.load(resp))
+                with urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://127.0.0.1:{port}/v1/assets/jobs", headers=headers
+                    ), timeout=5
+                ) as resp:
+                    get_result = (resp.status, json.load(resp))
+                return post_result, get_result
+
+            try:
+                return await asyncio.to_thread(do_http)
+            finally:
+                await runner.cleanup()
+
+        with patch.object(gw_mod, "TOKEN", "secret"), patch.object(gw_mod, "ACCESS_LOG", True):
+            (post_status, post_body), (get_status, get_body) = asyncio.run(run())
+        self.assertEqual(post_status, 200)
+        self.assertEqual(post_body["code"], 0)
+        self.assertIn("jobs", post_body["data"])
+        self.assertEqual(get_status, 200)
+        self.assertIn("jobs", get_body["data"])
+
     def test_bad_token_logged(self):
         result, line = self.request({"action": "list"}, token="wrong")
         self.assertIn("token=bad", line)

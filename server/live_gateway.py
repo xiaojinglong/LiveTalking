@@ -574,7 +574,14 @@ class Gateway:
         if guard:
             return guard
         try:
-            body = await request.json() if request.can_read_body else {}
+            # 访问日志中间件已调用 request.read() 缓存请求体，此时 can_read_body 为 False，
+            # 不能再用它判断是否有 JSON body，否则 action=list 会被忽略并误报 job not found。
+            try:
+                body = await request.json()
+            except ValueError:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
             action = str(body.get("action") or "get")
             if action == "list":
                 return ok({"jobs": self.builder.list(int(body.get("limit") or 20))})
@@ -582,6 +589,16 @@ class Gateway:
             if job is None:
                 return err("job not found", 404)
             return ok(job)
+        except Exception as exc:
+            return err(str(exc), 400)
+
+    async def jobs_list_api(self, request):
+        """GET /v1/assets/jobs 列表别名，便于编排端探测与排障。"""
+        guard = await self.check_auth(request)
+        if guard:
+            return guard
+        try:
+            return ok({"jobs": self.builder.list(int(request.query.get("limit") or 20))})
         except Exception as exc:
             return err(str(exc), 400)
 
@@ -707,6 +724,7 @@ def create_app():
     app.router.add_post("/v1/assets", gw.assets)
     app.router.add_post("/v1/assets/build", gw.build_assets)
     app.router.add_post("/v1/assets/jobs", gw.jobs_api)
+    app.router.add_get("/v1/assets/jobs", gw.jobs_list_api)
     app.router.add_get("/v1/assets/jobs/{job_id}", gw.job_get_api)
     app.router.add_get("/v1/assets/contact/{asset_id}", gw.contact_api)
     app.router.add_get("/v1/events", gw.events_api)
