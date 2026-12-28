@@ -79,7 +79,15 @@ def ok(data=None):
     return web.json_response(body)
 
 
+# 云平台 HTTP 端口入口会把后端任意 HTTP 404 替换为平台 HTML 404 页面，
+# 导致编排端拿不到 JSON 错误体。因此网关所有「资源不存在/路由不存在」统一用
+# HTTP 400 + code=-1 返回 JSON，错误文案保留 not found 语义。
+AVOID_404 = os.environ.get("LIVE_GATEWAY_AVOID_404", "1") != "0"
+
+
 def err(msg: str, status: int = 400):
+    if AVOID_404 and status == 404:
+        status = 400
     return web.json_response({"code": -1, "msg": str(msg)}, status=status)
 
 

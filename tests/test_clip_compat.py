@@ -78,6 +78,8 @@ class ClipCompatTest(unittest.IsolatedAsyncioTestCase):
             resp = await self.client.request(method, path, **kw)
             self.assertIn("application/json", resp.headers.get("Content-Type", ""),
                           f"{method} {path} returned non-JSON: {resp.status}")
+            self.assertNotEqual(resp.status, 404,
+                                f"{method} {path} returned 404 (platform would replace with HTML)")
             data = await resp.json()
             self.assertEqual(set(["code", "msg"]).issubset(data.keys()), True)
 
