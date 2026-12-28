@@ -82,6 +82,23 @@ class TestStreamingAssetBuild(unittest.TestCase):
                     self.assertEqual(len(pickle.load(f)), expected)
                 self.assertFalse(list(asset_builder.CACHE_ROOT.glob(".tmp_build_*")))
 
+    def test_quality_metrics_resolution_invariant(self):
+        """同一素材放大到 1080p 后质检结论不应翻转（drift/motion 与分辨率无关）。"""
+        base = []
+        for i in range(20):
+            img = np.full((640, 360, 3), 110 + (i % 4), dtype=np.uint8)
+            cv2.rectangle(img, (60, 100 + (i % 3)), (300, 440), (190, 150, 130), -1)
+            base.append(img)
+        boxes = [(70, 120 + (i % 3), 290, 420) for i in range(20)]
+        q1, w1 = asset_builder._quality_metrics(base, boxes, 25.0, "avatar")
+        up = [cv2.resize(f, (1080, 1920), interpolation=cv2.INTER_CUBIC) for f in base]
+        boxes_up = [tuple(int(v * 3) for v in b) for b in boxes]
+        q2, w2 = asset_builder._quality_metrics(up, boxes_up, 25.0, "avatar")
+        self.assertEqual(w1, w2)
+        self.assertTrue(q2["hd_ready"])
+        for key in ("face_drift_mean", "frame_diff_mean", "brightness_jump_mean"):
+            self.assertLess(abs(q1[key] - q2[key]), 0.02, (key, q1[key], q2[key]))
+
     def test_runtime_memory_budget_error(self):
         with mock.patch.object(asset_builder, "MAX_ASSET_MEMORY_MB", 0.01):
             with self.assertRaises(ValueError) as cm:

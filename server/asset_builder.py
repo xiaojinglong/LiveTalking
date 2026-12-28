@@ -243,6 +243,11 @@ def _quality_metrics(frames, predictions, fps: float, kind: str):
     """
     n = len(frames)
     h, w = frames[0].shape[:2]
+    # 质检指标统一在短边 <=720 的基准分辨率上计算：放大到 1080p 后插值锐度与
+    # s3fd 检测框尺度变化会让灰度差/上半脸漂移虚高，导致同一素材换分辨率结论相反。
+    eval_scale = min(1.0, 720.0 / float(min(w, h)))
+    ew, eh = max(1, int(round(w * eval_scale))), max(1, int(round(h * eval_scale)))
+    scale_eval = eval_scale < 0.999
     rects = []
     for idx, r in enumerate(predictions):
         if r is None:
@@ -264,9 +269,10 @@ def _quality_metrics(frames, predictions, fps: float, kind: str):
     prev_small = None
     face_ref = None
     for idx, frame in enumerate(frames):
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        ef = cv2.resize(frame, (ew, eh), interpolation=cv2.INTER_AREA) if scale_eval else frame
+        gray = cv2.cvtColor(ef, cv2.COLOR_BGR2GRAY)
         means.append(float(gray.mean()) / 255.0)
-        small = cv2.resize(gray, (64, max(1, int(round(64 * h / w)))),
+        small = cv2.resize(gray, (64, max(1, int(round(64 * eh / ew)))),
                            interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
         if prev_small is not None:
             diffs.append(float(np.mean(np.abs(small - prev_small))))
@@ -274,12 +280,12 @@ def _quality_metrics(frames, predictions, fps: float, kind: str):
         r = predictions[idx]
         if r is None:
             continue
-        y1, y2 = max(0, int(r[1])), min(h, int(r[3]))
-        x1, x2 = max(0, int(r[0])), min(w, int(r[2]))
+        y1, y2 = max(0, int(r[1] * eval_scale)), min(eh, int(r[3] * eval_scale))
+        x1, x2 = max(0, int(r[0] * eval_scale)), min(ew, int(r[2] * eval_scale))
         if y2 - y1 < 8 or x2 - x1 < 8:
             continue
         # 只取上半脸做身份稳定性判断，避免嘴部开合干扰
-        upper = frame[y1:y1 + max(1, (y2 - y1) // 2), x1:x2]
+        upper = ef[y1:y1 + max(1, (y2 - y1) // 2), x1:x2]
         fs = cv2.resize(cv2.cvtColor(upper, cv2.COLOR_BGR2GRAY), (32, 32),
                         interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
         if face_ref is None:
