@@ -15,7 +15,7 @@ class ShopBindingTest(unittest.IsolatedAsyncioTestCase):
         self.app, self.gw = gw_mod.create_app()
         self.calls = []
 
-        async def fake_internal(method, url, body=None):
+        async def fake_internal(method, url, body=None, **kwargs):
             self.calls.append((method, url, body))
             return 200, {"code": 0, "msg": "ok"}
 
@@ -77,8 +77,59 @@ class ShopBindingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status, 200)
         data = (await resp.json())["data"]
         self.assertEqual(data["refaudio"], "voice:host_b_voice")
-        self.assertEqual([c[2]["action"] for c in self.calls], ["update"])
-        self.assertEqual(self.calls[0][2]["params"], {"refaudio": "voice:host_b_voice"})
+        live_calls = [c for c in self.calls if c[1].endswith("/api/live/shops")]
+        self.assertEqual([c[2]["action"] for c in live_calls], ["update"])
+        self.assertEqual(live_calls[0][2]["params"], {"refaudio": "voice:host_b_voice"})
+
+
+    async def test_unregistered_clone_voice_falls_back_to_public_voice(self):
+        async def fake_internal(method, url, body=None, **kwargs):
+            self.calls.append((method, url, body))
+            if url.endswith("/v1/voices"):
+                return 200, {"code": 0, "data": {"voices": []}}
+            return 200, {"code": 0, "msg": "ok"}
+
+        self.internal_patch.stop()
+        self.internal_patch = patch.object(self.gw, "_internal", side_effect=fake_internal)
+        self.internal_patch.start()
+
+        resp = await self.client.post("/v1/shops", json={
+            "action": "start", "shop_id": "shop_a",
+            "refaudio": "voice:host_a", "action_pack": None,
+        }, headers=self.headers())
+        self.assertEqual(resp.status, 200)
+        data = (await resp.json())["data"]
+        self.assertEqual(data["refaudio"], "en-US-AriaNeural")
+        self.assertTrue(data["voice_fallback"])
+        start_call = next(c for c in self.calls if c[1].endswith("/api/live/shops") and c[2]["action"] == "start")
+        self.assertEqual(start_call[2]["params"]["refaudio"], "en-US-AriaNeural")
+
+        listed_resp = await self.client.post("/v1/shops", json={"action": "list"},
+                                             headers=self.headers())
+        listed = (await listed_resp.json())["data"]["shop_a"]
+        self.assertEqual(listed["requested_refaudio"], "voice:host_a")
+        self.assertEqual(listed["refaudio"], "en-US-AriaNeural")
+        self.assertTrue(listed["voice_fallback"])
+
+        # 音色注册后再次下发同一 voice:host_a，应生效且不再降级
+        self.calls.clear()
+
+        async def fake_registered(method, url, body=None, **kwargs):
+            self.calls.append((method, url, body))
+            if url.endswith("/v1/voices"):
+                return 200, {"code": 0, "data": {"voices": [{"voice_id": "host_a"}]}}
+            return 200, {"code": 0, "msg": "ok"}
+
+        self.internal_patch.stop()
+        self.internal_patch = patch.object(self.gw, "_internal", side_effect=fake_registered)
+        self.internal_patch.start()
+        upd = await self.client.post("/v1/shops", json={
+            "action": "update", "shop_id": "shop_a", "refaudio": "voice:host_a",
+        }, headers=self.headers())
+        self.assertEqual(upd.status, 200)
+        upd_data = (await upd.json())["data"]
+        self.assertEqual(upd_data["refaudio"], "voice:host_a")
+        self.assertFalse(upd_data["voice_fallback"])
 
 
 if __name__ == "__main__":
