@@ -67,6 +67,9 @@ PUSH_URL_TPL = os.environ.get(
     "LIVE_PUSH_URL_TEMPLATE", "http://127.0.0.1:8890/live/{shop_id}/whip"
 )
 CALLBACK_TOKEN = os.environ.get("LIVE_CALLBACK_TOKEN", "")
+VOICE_SERVICE = os.environ.get("LIVE_VOICE_SERVICE", "http://127.0.0.1:8021").rstrip("/")
+PUBLIC_VOICE = os.environ.get("LIVE_PUBLIC_VOICE", "en-US-AriaNeural")
+FALLBACK_PUBLIC_VOICE = os.environ.get("LIVE_FALLBACK_PUBLIC_VOICE", "1") != "0"
 CLIP_MAX_BYTES = int(os.environ.get("LIVE_CLIP_MAX_BYTES", str(512 * 1024 * 1024)))
 CLIP_PLAYBACK_MAX_SEC = float(os.environ.get("LIVE_CLIP_PLAYBACK_MAX_SEC", "180"))
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
@@ -96,6 +99,8 @@ class ShopState:
     shop_id: str
     avatar: str = ""
     refaudio: str = ""
+    requested_refaudio: str = ""
+    voice_fallback: bool = False
     action_pack: dict | None = None
     run_id: str = ""
     current_sku: str = ""
@@ -160,6 +165,30 @@ class Gateway:
                 return resp.status, json.loads(raw)
             except Exception:
                 return resp.status, {"raw": raw[:500]}
+
+    async def _resolve_refaudio(self, value: str) -> tuple[str, bool]:
+        """解析生效音色：未注册的 voice:<id> 降级到公共音色，避免直播无声。
+
+        返回 (effective_refaudio, fallback)。音色服务不可用时保持原值，不做猜测。
+        """
+        if not FALLBACK_PUBLIC_VOICE or not isinstance(value, str) or not value.startswith("voice:"):
+            return value, False
+        vid = value[len("voice:"):]
+        try:
+            code, res = await self._internal("GET", f"{VOICE_SERVICE}/v1/voices", timeout=5)
+            data = res.get("data") if isinstance(res, dict) else None
+            voices = data.get("voices") if isinstance(data, dict) else None
+            if code != 200 or not isinstance(voices, list):
+                logger.warning("voice registry unavailable, keep requested refaudio=%s", value)
+                return value, False
+            registered = {str(v.get("voice_id")) for v in voices if isinstance(v, dict)}
+            if vid in registered:
+                return value, False
+        except Exception as exc:
+            logger.warning("voice registry query failed (%s), keep requested refaudio=%s", exc, value)
+            return value, False
+        logger.warning("clone voice not registered: %s -> fallback public voice %s", value, PUBLIC_VOICE)
+        return PUBLIC_VOICE, True
 
     async def _emit(self, event: dict):
         event.setdefault("ts", int(time.time()))
@@ -306,6 +335,8 @@ class Gateway:
             sid = str(body.get("shop_id", ""))
             if action == "list":
                 return ok({k: {"avatar": v.avatar, "refaudio": v.refaudio,
+                               "requested_refaudio": v.requested_refaudio,
+                               "voice_fallback": v.voice_fallback,
                                "run_id": v.run_id, "current_sku": v.current_sku}
                            for k, v in self.shops.items()})
             if not SHOP_ID_RE.fullmatch(sid):
@@ -316,6 +347,10 @@ class Gateway:
                 for key in ("avatar", "refaudio"):
                     if key in body and body[key] is not None:
                         params[key] = body[key]
+                requested_voice = str(params.get("refaudio") or "")
+                effective_voice, fallback = await self._resolve_refaudio(requested_voice)
+                if effective_voice != requested_voice:
+                    params["refaudio"] = effective_voice
                 # 显式 action_pack=null 表示空手讲解，不能被过滤掉（否则回退全局动作包）
                 if "action_pack" in body:
                     params["action_pack"] = body["action_pack"]
@@ -327,7 +362,8 @@ class Gateway:
                     return err(f"start failed: {res}", 502)
                 st = ShopState(
                     shop_id=sid, avatar=str(params.get("avatar") or ""),
-                    refaudio=str(params.get("refaudio") or ""),
+                    refaudio=effective_voice, requested_refaudio=requested_voice,
+                    voice_fallback=fallback,
                     action_pack=params.get("action_pack"),
                     run_id=str(body.get("run_id") or ""),
                     callback_url=str(body.get("callback_url") or ""),
@@ -342,7 +378,8 @@ class Gateway:
                     r = await self._stream_config(sid, sc)
                     if r:
                         return r
-                return ok({"shop_id": sid, "status": "started", "push_url": push_url})
+                return ok({"shop_id": sid, "status": "started", "push_url": push_url,
+                           "refaudio": effective_voice, "voice_fallback": fallback})
 
             if action == "stop":
                 if sid not in self.shops:
@@ -366,8 +403,12 @@ class Gateway:
                     st.avatar = str(body["avatar"])
                     need_rebuild = True
                 if "refaudio" in body and body["refaudio"] != st.refaudio:
-                    params["refaudio"] = body["refaudio"]
-                    st.refaudio = str(body["refaudio"])
+                    requested_voice = str(body["refaudio"] or "")
+                    effective_voice, fallback = await self._resolve_refaudio(requested_voice)
+                    params["refaudio"] = effective_voice
+                    st.refaudio = effective_voice
+                    st.requested_refaudio = requested_voice
+                    st.voice_fallback = fallback
                 if "action_pack" in body and body["action_pack"] != st.action_pack:
                     params["action_pack"] = body["action_pack"]
                     st.action_pack = body["action_pack"]
@@ -403,7 +444,8 @@ class Gateway:
                     r = await self._stream_config(sid, sc)
                     if r:
                         return r
-                return ok({"shop_id": sid, "status": "updated", "avatar": st.avatar, "refaudio": st.refaudio})
+                return ok({"shop_id": sid, "status": "updated", "avatar": st.avatar,
+                           "refaudio": st.refaudio, "voice_fallback": st.voice_fallback})
 
             return err("invalid action")
         except Exception as exc:
