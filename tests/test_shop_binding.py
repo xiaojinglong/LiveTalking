@@ -132,5 +132,33 @@ class ShopBindingTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(upd_data["voice_fallback"])
 
 
+    async def test_start_without_action_pack_defaults_to_empty_hands(self):
+        resp = await self.client.post("/v1/shops", json={
+            "action": "start", "shop_id": "shop_a",
+            "avatar": "avatar_265aa5fa-9f13-514f-9b2c-0523a8b9a450",
+            "refaudio": "en-US-AriaNeural",
+        }, headers=self.headers())
+        self.assertEqual(resp.status, 200)
+        start_call = next(c for c in self.calls if c[1].endswith("/api/live/shops") and c[2]["action"] == "start")
+        self.assertIn("action_pack", start_call[2]["params"])
+        self.assertIsNone(start_call[2]["params"]["action_pack"])
+
+    async def test_start_business_error_returns_json_400(self):
+        async def fake_fail(method, url, body=None, **kwargs):
+            if url.endswith("/api/live/shops"):
+                return 200, {"code": -1, "msg": "Product action and main avatar video sizes must match"}
+            return 200, {"code": 0, "msg": "ok"}
+
+        self.internal_patch.stop()
+        self.internal_patch = patch.object(self.gw, "_internal", side_effect=fake_fail)
+        self.internal_patch.start()
+        resp = await self.client.post("/v1/shops", json={
+            "action": "start", "shop_id": "shop_a", "avatar": "avatar_265aa5fa",
+        }, headers=self.headers())
+        self.assertEqual(resp.status, 400)
+        self.assertIn("application/json", resp.headers.get("Content-Type", ""))
+        self.assertIn("sizes must match", (await resp.json())["msg"])
+
+
 if __name__ == "__main__":
     unittest.main()
