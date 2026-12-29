@@ -351,15 +351,15 @@ class Gateway:
                 effective_voice, fallback = await self._resolve_refaudio(requested_voice)
                 if effective_voice != requested_voice:
                     params["refaudio"] = effective_voice
-                # 显式 action_pack=null 表示空手讲解，不能被过滤掉（否则回退全局动作包）
-                if "action_pack" in body:
-                    params["action_pack"] = body["action_pack"]
+                # 契约：action_pack 不传或为 null 均表示空手讲解；必须显式下发 null，
+                # 否则 8010 会回退全局环境变量动作包，与自定义高清形象尺寸不匹配。
+                params["action_pack"] = body.get("action_pack")
                 push_url = body.get("push_url") or PUSH_URL_TPL.replace("{shop_id}", sid)
                 code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
                     "action": "start", "shop_id": sid, "params": params, "push_url": push_url,
                 })
                 if code != 200 or res.get("code") != 0:
-                    return err(f"start failed: {res}", 502)
+                    return err(f"start failed: {res}", 400 if res.get("code") == -1 else 502)
                 st = ShopState(
                     shop_id=sid, avatar=str(params.get("avatar") or ""),
                     refaudio=effective_voice, requested_refaudio=requested_voice,
@@ -428,7 +428,7 @@ class Gateway:
                         "action": "start", "shop_id": sid, "params": full_params,
                     })
                     if code != 200 or res.get("code") != 0:
-                        return err(f"rebuild failed: {res}", 502)
+                        return err(f"rebuild failed: {res}", 400 if res.get("code") == -1 else 502)
                     t = self.watchers.pop(sid, None)
                     if t:
                         t.cancel()
@@ -438,7 +438,7 @@ class Gateway:
                         "action": "update", "shop_id": sid, "params": params,
                     })
                     if code != 200 or res.get("code") != 0:
-                        return err(f"update failed: {res}", 502)
+                        return err(f"update failed: {res}", 400 if res.get("code") == -1 else 502)
                 sc = body.get("stream_config")
                 if isinstance(sc, dict):
                     r = await self._stream_config(sid, sc)
