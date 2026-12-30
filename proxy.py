@@ -1575,7 +1575,7 @@ class FLVBroadcaster:
             "/usr/bin/ffmpeg", "-loglevel", "warning",
             "-rtsp_transport", "tcp",
             "-fflags", "nobuffer", "-flags", "low_delay",
-            "-i", "rtsp://127.0.0.1:8556/live/stream",
+            "-i", os.getenv("LIVE_PROXY_RTSP", "rtsp://127.0.0.1:8556/live/stream"),
             "-c:v", "libx264", "-preset", FLV_PRESET, "-tune", "zerolatency",
             "-b:v", FLV_BITRATE, "-maxrate", FLV_MAXRATE, "-bufsize", FLV_BUFSIZE,
             "-x264-params", "keyint=25:min-keyint=25:scenecut=0:rc-lookahead=0:sync-lookahead=0:bframes=0",
