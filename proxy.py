@@ -1731,4 +1731,5 @@ app.router.add_get("/flv/{path:.*}", flv)
 app.router.add_post("/human", human)
 app.router.add_get("/speak-events", speak_events)
 app.on_startup.append(on_startup)
-web.run_app(app, host=os.getenv('LIVE_PROXY_BIND', '127.0.0.1'), port=8186)
+web.run_app(app, host=os.getenv('LIVE_PROXY_BIND', '127.0.0.1'),
+            port=int(os.getenv('LIVE_PROXY_PORT', '8186')))
