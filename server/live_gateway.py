@@ -410,9 +410,13 @@ class Gateway:
                 # 否则 8010 会回退全局环境变量动作包，与自定义高清形象尺寸不匹配。
                 params["action_pack"] = body.get("action_pack")
                 push_url = body.get("push_url") or PUSH_URL_TPL.replace("{shop_id}", sid)
-                code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
-                    "action": "start", "shop_id": sid, "params": params, "push_url": push_url,
-                })
+                try:
+                    code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
+                        "action": "start", "shop_id": sid, "params": params, "push_url": push_url,
+                    }, timeout=120)
+                except Exception as exc:
+                    # 云平台会把 5xx 替换成 HTML 错误页；冷启动超时以 400 JSON 明确回报编排端
+                    return err(f"start failed: upstream error ({exc})", 400)
                 if code != 200 or res.get("code") != 0:
                     return err(f"start failed: {res}", 400 if res.get("code") == -1 else 502)
                 st = ShopState(
@@ -487,9 +491,12 @@ class Gateway:
                         "avatar": st.avatar, "refaudio": st.refaudio, "action_pack": st.action_pack,
                     }.items() if v is not None or k == "action_pack"}
                     await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {"action": "stop", "shop_id": sid})
-                    code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
-                        "action": "start", "shop_id": sid, "params": full_params,
-                    })
+                    try:
+                        code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
+                            "action": "start", "shop_id": sid, "params": full_params,
+                        }, timeout=120)
+                    except Exception as exc:
+                        return err(f"rebuild failed: upstream error ({exc})", 400)
                     if code != 200 or res.get("code") != 0:
                         return err(f"rebuild failed: {res}", 400 if res.get("code") == -1 else 502)
                     t = self.watchers.pop(sid, None)
