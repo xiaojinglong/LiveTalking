@@ -22,6 +22,7 @@
 #   LT_GATEWAY_BIND=0.0.0.0              编排端直连 HTTP 时设为 0.0.0.0（默认 127.0.0.1）
 #   LT_GATEWAY_EXTRA_PORTS="18020 8186"  额外监听端口（空格分隔），适配云平台 TCP 18020 与 HTTP 8186 端口
 #   LT_GATEWAY_ALLOW_IPS="1.2.3.4/32"    可选：编排端出口 IP/CIDR 白名单，空格分隔
+#   LT_PREVIEW_BASE=https://...          测试直播页公网基地址（用于 start 响应中的 preview_url）
 #   LT_NO_RESTART=1                      只部署与验收，不重启服务
 # 用法：bash deploy_final.sh
 # ============================================================
@@ -166,7 +167,7 @@ write_conf lt-live-gateway <<EOF
 [program:lt-live-gateway]
 directory=$LT
 command=$PY -u -m server.live_gateway
-environment=LIVE_GATEWAY_TOKEN="$TOKEN",LIVE_VOICE_SERVICE="http://127.0.0.1:8021",LIVE_PUBLIC_VOICE="${LT_PUBLIC_VOICE:-en-US-AriaNeural}",LIVE_FALLBACK_PUBLIC_VOICE="${LT_FALLBACK_PUBLIC_VOICE:-1}",LIVE_GATEWAY_BIND="${LT_GATEWAY_BIND:-127.0.0.1}",LIVE_GATEWAY_EXTRA_PORTS="${LT_GATEWAY_EXTRA_PORTS:-18020 8186}",LIVE_GATEWAY_ALLOW_IPS="${LT_GATEWAY_ALLOW_IPS:-}",LIVE_ASSET_MAX_MB="${LT_ASSET_MAX_MB:-6144}",LIVE_ASSET_MAX_DISK_MB="${LT_ASSET_MAX_DISK_MB:-4096}"
+environment=LIVE_GATEWAY_TOKEN="$TOKEN",LIVE_VOICE_SERVICE="http://127.0.0.1:8021",LIVE_PUBLIC_VOICE="${LT_PUBLIC_VOICE:-en-US-AriaNeural}",LIVE_FALLBACK_PUBLIC_VOICE="${LT_FALLBACK_PUBLIC_VOICE:-1}",LIVE_GATEWAY_BIND="${LT_GATEWAY_BIND:-127.0.0.1}",LIVE_GATEWAY_EXTRA_PORTS="${LT_GATEWAY_EXTRA_PORTS:-18020 8186}",LIVE_GATEWAY_ALLOW_IPS="${LT_GATEWAY_ALLOW_IPS:-}",LIVE_ASSET_MAX_MB="${LT_ASSET_MAX_MB:-6144}",LIVE_ASSET_MAX_DISK_MB="${LT_ASSET_MAX_DISK_MB:-4096}",LIVE_PREVIEW_BASE="${LT_PREVIEW_BASE:-https://8186-cpod-1yluokeic8gh.pod.compshare.cn}"
 autostart=true
 autorestart=true
 startsecs=2

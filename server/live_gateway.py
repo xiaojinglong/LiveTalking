@@ -22,6 +22,7 @@
   GET  /v1/clips/{job_id}/video 下载 clip 成片（旧契约兼容）
   GET  /v1/clip-playbacks/{rid} 查询 play_clip 播放状态（旧契约兼容）
   GET  /v1/events               事件 SSE（可选 shop_id）
+  GET  /preview[/{shop_id}]     默认测试直播页面（is_true_live 未传时的推流落点）
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from dataclasses import dataclass, field
 
 from aiohttp import ClientSession, ClientTimeout, web
 
+from server import test_live_preview as preview_mod
 from utils.logger import logger
 
 SHOP_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
@@ -73,6 +75,8 @@ FALLBACK_PUBLIC_VOICE = os.environ.get("LIVE_FALLBACK_PUBLIC_VOICE", "1") != "0"
 CLIP_MAX_BYTES = int(os.environ.get("LIVE_CLIP_MAX_BYTES", str(512 * 1024 * 1024)))
 CLIP_PLAYBACK_MAX_SEC = float(os.environ.get("LIVE_CLIP_PLAYBACK_MAX_SEC", "180"))
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+PREVIEW_BASE = os.environ.get("LIVE_PREVIEW_BASE", "").strip().rstrip("/")
+DEFAULT_PREVIEW_SHOP = os.environ.get("LIVE_PREVIEW_DEFAULT_SHOP", "shop_a")
 
 
 def ok(data=None):
@@ -94,6 +98,19 @@ def err(msg: str, status: int = 400):
     return web.json_response({"code": -1, "msg": str(msg)}, status=status)
 
 
+def parse_true_live(value):
+    """解析 is_true_live；返回 True/False，非法值返回 None。"""
+    if value is None or value == "":
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.strip().lower() in ("0", "1", "true", "false"):
+        return value.strip().lower() in ("1", "true")
+    return None
+
+
 @dataclass
 class ShopState:
     shop_id: str
@@ -106,6 +123,8 @@ class ShopState:
     current_sku: str = ""
     callback_url: str = ""
     callback_token: str = ""
+    true_live: bool = False
+    preview_url: str = ""
     seen: OrderedDict = field(default_factory=OrderedDict)
     rid_run: dict = field(default_factory=dict)
     started_at: float = 0
@@ -153,6 +172,7 @@ class Gateway:
             await self.clips.stop()
         if self.client:
             await self.client.close()
+        preview_mod.manager().stop_all()
 
     async def _internal(self, method: str, url: str, payload: dict | None = None, timeout: int = 20):
         headers = {"X-Gateway-Token": TOKEN}
@@ -189,6 +209,33 @@ class Gateway:
             return value, False
         logger.warning("clone voice not registered: %s -> fallback public voice %s", value, PUBLIC_VOICE)
         return PUBLIC_VOICE, True
+
+    def _preview_url(self, request, sid: str) -> str:
+        if PREVIEW_BASE:
+            base = PREVIEW_BASE
+        else:
+            scheme = request.scheme
+            if request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https":
+                scheme = "https"
+            base = f"{scheme}://{request.host}"
+        return f"{base}/preview/{sid}"
+
+    async def _stop_relay(self, sid: str) -> None:
+        try:
+            await self._internal("POST", f"{RELAY_CONTROL}/stop", {"shop_id": sid})
+        except Exception as exc:
+            logger.warning("[%s] relay stop failed: %s", sid, exc)
+
+    async def _apply_destination(self, sid: str, true_live: bool, sc, request):
+        """按 is_true_live 分流：1=推 Shopee，默认=推内置测试直播页（严禁外推）。"""
+        if true_live:
+            preview_mod.manager().stop(sid)
+            if not isinstance(sc, dict):
+                return err("stream_config required when is_true_live=1")
+            return await self._stream_config(sid, sc)
+        await self._stop_relay(sid)
+        preview_mod.manager().ensure(sid)
+        return None
 
     async def _emit(self, event: dict):
         event.setdefault("ts", int(time.time()))
@@ -283,6 +330,8 @@ class Gateway:
                     "event": "heartbeat", "shop_id": sid, "run_id": st.run_id,
                     "speaking": bool(sessions.get(sid, {}).get("speaking")),
                     "relay_up": bool(relay_up.get(sid, {}).get("relay_up")),
+                    "is_true_live": st.true_live,
+                    "preview_url": st.preview_url,
                     "callback_url": st.callback_url,
                 })
 
@@ -337,10 +386,16 @@ class Gateway:
                 return ok({k: {"avatar": v.avatar, "refaudio": v.refaudio,
                                "requested_refaudio": v.requested_refaudio,
                                "voice_fallback": v.voice_fallback,
+                               "is_true_live": v.true_live,
+                               "destination": "shopee" if v.true_live else "preview",
+                               "preview_url": v.preview_url,
                                "run_id": v.run_id, "current_sku": v.current_sku}
                            for k, v in self.shops.items()})
             if not SHOP_ID_RE.fullmatch(sid):
                 return err("invalid shop_id")
+            true_live = parse_true_live(body.get("is_true_live"))
+            if true_live is None:
+                return err("invalid is_true_live (use 1 / 0 / true / false)")
 
             if action == "start":
                 params = {}
@@ -368,24 +423,32 @@ class Gateway:
                     run_id=str(body.get("run_id") or ""),
                     callback_url=str(body.get("callback_url") or ""),
                     callback_token=str(body.get("callback_token") or ""),
+                    true_live=true_live,
+                    preview_url=self._preview_url(request, sid),
                     started_at=time.time(),
                 )
                 self.shops[sid] = st
                 if sid not in self.watchers or self.watchers[sid].done():
                     self.watchers[sid] = asyncio.create_task(self.watch_shop(sid))
                 sc = body.get("stream_config")
-                if isinstance(sc, dict):
-                    r = await self._stream_config(sid, sc)
-                    if r:
-                        return r
-                return ok({"shop_id": sid, "status": "started", "push_url": push_url,
-                           "refaudio": effective_voice, "voice_fallback": fallback})
+                r = await self._apply_destination(sid, true_live, sc, request)
+                if r:
+                    return r
+                res_data = {"shop_id": sid, "status": "started", "push_url": push_url,
+                            "refaudio": effective_voice, "voice_fallback": fallback,
+                            "is_true_live": true_live,
+                            "destination": "shopee" if true_live else "preview",
+                            "preview_url": st.preview_url}
+                if isinstance(sc, dict) and not true_live:
+                    res_data["stream_config_ignored"] = True
+                return ok(res_data)
 
             if action == "stop":
                 if sid not in self.shops:
                     return err("unknown shop", 404)
                 await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {"action": "stop", "shop_id": sid})
-                await self._internal("POST", f"{RELAY_CONTROL}/stop", {"shop_id": sid})
+                await self._stop_relay(sid)
+                preview_mod.manager().stop(sid)
                 self.shops.pop(sid, None)
                 t = self.watchers.pop(sid, None)
                 if t:
@@ -440,12 +503,27 @@ class Gateway:
                     if code != 200 or res.get("code") != 0:
                         return err(f"update failed: {res}", 400 if res.get("code") == -1 else 502)
                 sc = body.get("stream_config")
-                if isinstance(sc, dict):
+                sc_ignored = False
+                if "is_true_live" in body and true_live != st.true_live:
+                    r = await self._apply_destination(sid, true_live, sc, request)
+                    if r:
+                        return r
+                    st.true_live = true_live
+                elif true_live and isinstance(sc, dict):
                     r = await self._stream_config(sid, sc)
                     if r:
                         return r
-                return ok({"shop_id": sid, "status": "updated", "avatar": st.avatar,
-                           "refaudio": st.refaudio, "voice_fallback": st.voice_fallback})
+                elif not true_live and isinstance(sc, dict):
+                    sc_ignored = True
+                st.preview_url = self._preview_url(request, sid)
+                res_data = {"shop_id": sid, "status": "updated", "avatar": st.avatar,
+                            "refaudio": st.refaudio, "voice_fallback": st.voice_fallback,
+                            "is_true_live": st.true_live,
+                            "destination": "shopee" if st.true_live else "preview",
+                            "preview_url": st.preview_url}
+                if sc_ignored:
+                    res_data["stream_config_ignored"] = True
+                return ok(res_data)
 
             return err("invalid action")
         except Exception as exc:
@@ -1052,6 +1130,45 @@ def create_app():
     app.router.add_get("/v1/clips/{job_id}/video", gw.clip_video_api)
     app.router.add_get("/v1/clip-playbacks/{request_id}", gw.clip_playback_api)
     app.router.add_get("/v1/events", gw.events_api)
+
+    # 默认测试直播页面（只读预览，免鉴权；不承载任何 Shopee 凭据）
+    async def preview_js(_request):
+        if not preview_mod.HLS_JS_PATH.is_file():
+            return err("hls player not found")
+        return web.FileResponse(preview_mod.HLS_JS_PATH,
+                                headers={"Cache-Control": "public, max-age=3600"})
+
+    async def preview_hls(request):
+        sid = request.match_info["shop_id"]
+        if not SHOP_ID_RE.fullmatch(sid):
+            return err("invalid shop_id")
+        path = request.match_info["path"]
+        if ".." in path:
+            return err("invalid hls path")
+        url = f"http://{preview_mod.HLS_HOST}/live/preview_{sid}/{path}"
+        try:
+            async with gw.client.get(url, timeout=ClientTimeout(total=30)) as r:
+                if r.status >= 400:
+                    return err(f"preview stream unavailable: {r.status}")
+                body = await r.read()
+                return web.Response(body=body, status=200,
+                                    content_type=r.headers.get("Content-Type", "application/octet-stream"),
+                                    headers={"Cache-Control": "no-cache"})
+        except Exception as exc:
+            return err(f"preview stream unavailable: {exc}")
+
+    async def preview_page(request):
+        sid = request.match_info.get("shop_id") or request.query.get("shop_id") \
+            or (next(iter(gw.shops), None) or DEFAULT_PREVIEW_SHOP)
+        if not SHOP_ID_RE.fullmatch(sid):
+            return err("invalid shop_id")
+        return web.Response(text=preview_mod.render_preview_page(sid),
+                            content_type="text/html", charset="utf-8")
+
+    app.router.add_get("/preview/hls.min.js", preview_js)
+    app.router.add_get("/preview/hls/{shop_id}/{path:.*}", preview_hls)
+    app.router.add_get("/preview/{shop_id}", preview_page)
+    app.router.add_get("/preview", preview_page)
 
     async def _start_heartbeat(_app):
         asyncio.create_task(gw.heartbeat())
