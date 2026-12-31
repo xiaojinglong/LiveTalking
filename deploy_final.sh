@@ -167,7 +167,7 @@ write_conf lt-live-gateway <<EOF
 [program:lt-live-gateway]
 directory=$LT
 command=$PY -u -m server.live_gateway
-environment=LIVE_GATEWAY_TOKEN="$TOKEN",LIVE_VOICE_SERVICE="http://127.0.0.1:8021",LIVE_PUBLIC_VOICE="${LT_PUBLIC_VOICE:-en-US-AriaNeural}",LIVE_FALLBACK_PUBLIC_VOICE="${LT_FALLBACK_PUBLIC_VOICE:-1}",LIVE_GATEWAY_BIND="${LT_GATEWAY_BIND:-127.0.0.1}",LIVE_GATEWAY_EXTRA_PORTS="${LT_GATEWAY_EXTRA_PORTS:-18020 8186}",LIVE_GATEWAY_ALLOW_IPS="${LT_GATEWAY_ALLOW_IPS:-}",LIVE_ASSET_MAX_MB="${LT_ASSET_MAX_MB:-6144}",LIVE_ASSET_MAX_DISK_MB="${LT_ASSET_MAX_DISK_MB:-4096}",LIVE_PREVIEW_BASE="${LT_PREVIEW_BASE:-https://8186-cpod-1yluokeic8gh.pod.compshare.cn}"
+environment=LIVE_GATEWAY_TOKEN="$TOKEN",LIVE_VOICE_SERVICE="http://127.0.0.1:8021",LIVE_PUBLIC_VOICE="${LT_PUBLIC_VOICE:-en-US-AriaNeural}",LIVE_FALLBACK_PUBLIC_VOICE="${LT_FALLBACK_PUBLIC_VOICE:-1}",LIVE_GATEWAY_BIND="${LT_GATEWAY_BIND:-127.0.0.1}",LIVE_GATEWAY_EXTRA_PORTS="${LT_GATEWAY_EXTRA_PORTS:-18020 8186}",LIVE_GATEWAY_ALLOW_IPS="${LT_GATEWAY_ALLOW_IPS:-}",LIVE_ASSET_MAX_MB="${LT_ASSET_MAX_MB:-6144}",LIVE_ASSET_MAX_DISK_MB="${LT_ASSET_MAX_DISK_MB:-4096}",LIVE_PREVIEW_BASE="${LT_PREVIEW_BASE:-https://8186-cpod-1yluokeic8gh.pod.compshare.cn}",LIVE_PREVIEW_FLV_URL="${LT_PREVIEW_FLV_URL:-http://127.0.0.1:8188/flv/live/stream}",LIVE_PREVIEW_FLV_STATUS_URL="${LT_PREVIEW_FLV_STATUS_URL:-http://127.0.0.1:8188/flv/status}"
 autostart=true
 autorestart=true
 startsecs=2
@@ -181,7 +181,7 @@ write_conf lt-hls-bridge <<EOF
 [program:lt-hls-bridge]
 directory=$LT
 command=$PY -u $LT/tools/hls_bridge.py
-environment=HLS_BRIDGE_SHOPS="${LT_HLS_SHOPS:-shop_a,shop_b,shop_c}",HLS_BRIDGE_RTSP_HOST="127.0.0.1:8556"
+environment=HLS_BRIDGE_SHOPS="${LT_HLS_SHOPS:-shop_a}",HLS_BRIDGE_RTSP_HOST="127.0.0.1:8556"
 autostart=true
 autorestart=true
 startsecs=3

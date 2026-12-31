@@ -53,6 +53,9 @@ ASSET_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,60}")
 # 英文 EdgeTTS 音色读中文会返回 NoAudioReceived（完全无声），测试页下发 CJK 文本时自动切公共中文音色
 CJK_RE = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 PREVIEW_CJK_VOICE = os.environ.get("LIVE_PREVIEW_CJK_VOICE", "zh-CN-XiaoxiaoNeural")
+# 测试页低延迟 FLV 上游（复用 8188 已调优的 ultrafast/zero-latency FLV 广播，端到端 <2s）
+PREVIEW_FLV_URL = os.environ.get("LIVE_PREVIEW_FLV_URL", "http://127.0.0.1:8188/flv/live/stream")
+PREVIEW_FLV_STATUS_URL = os.environ.get("LIVE_PREVIEW_FLV_STATUS_URL", "http://127.0.0.1:8188/flv/status")
 MAX_BODY = 32 * 1024 * 1024
 
 TOKEN = os.environ.get("LIVE_GATEWAY_TOKEN", "")
@@ -1291,6 +1294,57 @@ def create_app():
         return web.FileResponse(preview_mod.HLS_JS_PATH,
                                 headers={"Cache-Control": "public, max-age=3600"})
 
+    async def preview_flv_js(_request):
+        if not preview_mod.FLV_JS_PATH.is_file():
+            return err("flv player not found")
+        return web.FileResponse(preview_mod.FLV_JS_PATH,
+                                headers={"Cache-Control": "public, max-age=3600"})
+
+    async def preview_flv(request):
+        sid = request.match_info["shop_id"]
+        if not SHOP_ID_RE.fullmatch(sid):
+            return err("invalid shop_id")
+        st = gw.shops.get(sid)
+        if st is None or st.true_live:
+            return err("flv preview unavailable for this shop", 409)
+        resp = web.StreamResponse(headers={
+            "Content-Type": "video/x-flv", "Cache-Control": "no-cache",
+            "Connection": "keep-alive", "X-Accel-Buffering": "no",
+        })
+        try:
+            async with gw.client.get(
+                PREVIEW_FLV_URL,
+                timeout=ClientTimeout(total=None, sock_connect=5, sock_read=None),
+            ) as upstream:
+                if upstream.status != 200:
+                    return err("flv upstream unavailable", 502)
+                await resp.prepare(request)
+                async for chunk in upstream.content.iter_chunked(65536):
+                    await resp.write(chunk)
+        except (asyncio.CancelledError, ConnectionResetError):
+            pass
+        except Exception as exc:
+            logger.warning("[%s] preview flv proxy failed: %s", sid, exc)
+        return resp
+
+    async def preview_flv_status(request):
+        sid = request.match_info["shop_id"]
+        if not SHOP_ID_RE.fullmatch(sid):
+            return err("invalid shop_id")
+        try:
+            async with gw.client.get(PREVIEW_FLV_STATUS_URL,
+                                     timeout=ClientTimeout(total=5)) as upstream:
+                if upstream.status != 200:
+                    return err("flv status unavailable", 502)
+                d = await upstream.json()
+            return web.json_response({
+                "now": d.get("now"),
+                "latest_video_recv_time": d.get("latest_video_recv_time"),
+                "clients": d.get("clients"),
+            })
+        except Exception as exc:
+            return err(f"flv status unavailable: {exc}", 502)
+
     async def preview_hls(request):
         sid = request.match_info["shop_id"]
         if not SHOP_ID_RE.fullmatch(sid):
@@ -1386,6 +1440,9 @@ def create_app():
 
     app.router.add_get("/preview/hls.min.js", preview_js)
     app.router.add_get("/preview/hls/{shop_id}/{path:.*}", preview_hls)
+    app.router.add_get("/preview/flv.min.js", preview_flv_js)
+    app.router.add_get("/preview/flv/status/{shop_id}", preview_flv_status)
+    app.router.add_get("/preview/flv/{shop_id}", preview_flv)
     app.router.add_get("/preview/events/{shop_id}", preview_events)
     app.router.add_post("/preview/speak/{shop_id}", preview_speak)
     app.router.add_get("/preview/{shop_id}", preview_page)

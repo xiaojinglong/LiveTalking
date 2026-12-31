@@ -167,11 +167,14 @@ class TrueLiveSwitchTest(unittest.IsolatedAsyncioTestCase):
         body = await page.text()
         self.assertIn("测试直播 · 未推 Shopee", body)
         self.assertIn('const SHOP_ID = "shop_a"', body)
-        self.assertIn("'/preview/hls/' + encodeURIComponent(SHOP_ID) + '/index.m3u8'", body)
+        self.assertIn("'/preview/flv/' + encodeURIComponent(SHOP_ID)", body)
 
-        js = await self.client.get("/preview/hls.min.js")
+        js = await self.client.get("/preview/flv.min.js")
         self.assertEqual(js.status, 200)
         self.assertGreater(len(await js.read()), 10000)
+        # HLS 兼容路由仍保留
+        hls_js = await self.client.get("/preview/hls.min.js")
+        self.assertEqual(hls_js.status, 200)
 
 
 if __name__ == "__main__":

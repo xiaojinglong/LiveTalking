@@ -159,6 +159,16 @@ class PreviewScriptTest(unittest.IsolatedAsyncioTestCase):
                    "pointerdown", "paintSound()"):
             self.assertIn(kw, html_text)
 
+    async def test_page_uses_low_latency_flv(self):
+        r = await self.client.get("/preview/shop_a")
+        html_text = await r.text()
+        for kw in ("/preview/flv.min.js", "/preview/flv/", "liveBufferLatencyChasing",
+                   "enableStashBuffer:false", "pollLatency()", "延迟"):
+            self.assertIn(kw, html_text)
+        js = await self.client.get("/preview/flv.min.js")
+        self.assertEqual(js.status, 200)
+        self.assertGreater(len(await js.read()), 10000)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,11 +3,13 @@
 用途：编排端 POST /v1/shops start 未传 is_true_live=1 时，数字人画面不推给 Shopee，
 而是推到本模块提供的默认测试直播页面，便于无凭据联调与画面验收。
 
-链路：
+链路（低延迟 FLV，复用已调优的零前瞻转码 + 浏览器追帧，端到端 <2s）：
   LiveTalking 8010 (WHIP) → MediaMTX rtsp://127.0.0.1:8556/live/{shop_id}
-    → 本模块 ffmpeg 转 H264/AAC → MediaMTX rtsp://127.0.0.1:8556/live/preview_{shop_id}
-    → MediaMTX HLS http://127.0.0.1:8891/live/preview_{shop_id}/index.m3u8
-    → 网关代理 /preview/hls/{shop_id}/... → 浏览器 /preview/{shop_id}
+    → hls_bridge ffmpeg (H264/AAC) → rtsp://127.0.0.1:8556/live/view_{shop_id}
+    → 8188 FLVBroadcaster (ultrafast/zerolatency/no-lookahead/flush_packets) → /flv/live/stream
+    → 网关代理 /preview/flv/{shop_id} → 浏览器 flv.js /preview/{shop_id}
+
+HLS 链路（/preview/hls/...）保留为兼容代理，但默认不再额外起 ffmpeg 转码，以节省 CPU。
 
 预览是只读旁路：不持有 Shopee 凭据、不写业务数据、不影响 true_live 推流链路。
 """
@@ -34,6 +36,7 @@ VIDEO_BUFSIZE = os.environ.get("LIVE_PREVIEW_VIDEO_BUFSIZE", "8000k")
 VIDEO_PRESET = os.environ.get("LIVE_PREVIEW_VIDEO_PRESET", "veryfast")
 
 HLS_JS_PATH = Path(__file__).resolve().parent.parent / "tools" / "hls.min.js"
+FLV_JS_PATH = Path(__file__).resolve().parent.parent / "tools" / "flv.min.js"
 
 PREVIEW_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -41,7 +44,7 @@ PREVIEW_HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>测试直播 · __SHOP_ID__</title>
-<script src="/preview/hls.min.js"></script>
+<script src="/preview/flv.min.js"></script>
 <style>
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;background:#0d0e12;color:#eef0f5;
@@ -110,7 +113,7 @@ input[type=text]:focus{border-color:rgba(46,204,143,.55)}
   <span class="badge"><i></i>测试直播 · 未推 Shopee</span>
 </div>
 <div class="stage">
-  <div class="bar"><span>测试预览画面</span><span id="res">未连接</span></div>
+  <div class="bar"><span>测试预览画面 · <b id="lat">延迟 --</b></span><span id="res">未连接</span></div>
   <div class="screen" id="screen">
     <video id="v" autoplay muted playsinline controls></video>
     <div class="state" id="state">等待推流信号…</div>
@@ -146,8 +149,8 @@ input[type=text]:focus{border-color:rgba(46,204,143,.55)}
 const SHOP_ID = __SHOP_JSON__;
 const v = document.getElementById('v');
 const state = document.getElementById('state');
-let hls = null, wantSound = false, retry = 0, retryTimer = null;
-const SRC = '/preview/hls/' + encodeURIComponent(SHOP_ID) + '/index.m3u8';
+let flv = null, wantSound = false, retry = 0, retryTimer = null;
+const SRC = '/preview/flv/' + encodeURIComponent(SHOP_ID);
 const veil = document.getElementById('veil');
 const audiostate = document.getElementById('audiostate');
 
@@ -176,28 +179,55 @@ function setState(txt, cls){
   state.className = 'state' + (cls ? ' ' + cls : '');
 }
 function play(){
-  if (!window.Hls){ setState('播放器脚本加载失败', 'bad'); return; }
-  try { if (hls) hls.destroy(); } catch(e){}
-  hls = new window.Hls({lowLatencyMode:true, backBufferLength:8,
-    liveSyncDurationCount:1, maxLiveSyncPlaybackRate:2});
-  hls.loadSource(SRC);
-  hls.attachMedia(v);
-  hls.on(window.Hls.Events.MANIFEST_PARSED, ()=>{
+  if (!window.flvjs){ setState('播放器脚本加载失败', 'bad'); return; }
+  try { if (flv) flv.destroy(); } catch(e){}
+  try {
+    flv = window.flvjs.createPlayer(
+      { type:'flv', url:SRC, isLive:true, hasAudio:true, hasVideo:true },
+      { enableStashBuffer:false, stashInitialSize:128, lazyLoad:false, enableWorker:false,
+        fixAudioTimestampGap:true, autoCleanupSourceBuffer:true,
+        liveBufferLatencyChasing:true, liveBufferLatencyMaxLatency:0.9, liveBufferLatencyMinRemain:0.25 }
+    );
+    flv.attachMediaElement(v);
+    flv.load();
+    flv.play().catch(()=>{});
     retry = 0;
     setState('测试中 · 已连接', 'ok');
     paintSound();
-    v.play().catch(()=>{});
-  });
-  hls.on(window.Hls.Events.LEVEL_LOADED, ()=>{
-    document.getElementById('res').textContent = (v.videoWidth ? v.videoWidth + ' × ' + v.videoHeight + ' · ' : '') + 'HLS 预览';
-  });
-  hls.on(window.Hls.Events.ERROR, (evt, data)=>{
-    if (!data || !data.fatal) return;
+    document.getElementById('res').textContent = 'HTTP-FLV · 低延迟';
+  } catch(e){
+    setState('播放器初始化失败，自动重连中…', 'bad');
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(play, Math.min(8000, 1000 * ++retry));
+  }
+  if (flv) flv.on(window.flvjs.Events.ERROR, ()=>{
     setState('信号未就绪，自动重连中…', 'bad');
     clearTimeout(retryTimer);
     retryTimer = setTimeout(play, Math.min(8000, 1000 * ++retry));
   });
 }
+/* 追帧 + 延迟分解：MSE 缓冲超过 0.9s 就跳到 end-0.25s，避免越积越大 */
+let flvStatus = {now:0, latest_video_recv_time:0};
+async function pollLatency(){
+  try {
+    const r = await fetch('/preview/flv/status/' + encodeURIComponent(SHOP_ID));
+    if (r.ok) flvStatus = await r.json();
+  } catch(e){}
+  if (v.paused || !v.buffered.length || document.hidden) return;
+  const end = v.buffered.end(v.buffered.length - 1);
+  const ahead = Math.max(0, end - v.currentTime);
+  if (ahead > 0.9){ try { v.currentTime = end - 0.25; } catch(e){} }
+  const age = flvStatus.now && flvStatus.latest_video_recv_time
+    ? Math.max(0, flvStatus.now - flvStatus.latest_video_recv_time) : 0;
+  if (age > 0 && v.currentTime > 0){
+    const lat = age + ahead;
+    const el = document.getElementById('lat');
+    el.textContent = '延迟 ' + lat.toFixed(2) + 's';
+    el.style.color = lat < 2 ? '#2ecc8f' : (lat < 4 ? '#f5b952' : '#ff6b6b');
+    el.title = '播放缓冲 ' + ahead.toFixed(2) + 's + 流延迟 ' + age.toFixed(2) + 's';
+  }
+}
+setInterval(pollLatency, 1000);
 const DEMO_LINES = [
   "Hi everyone, welcome to our live demo. Today we are showing this 20,000 milliamp hour power bank.",
   "It supports 22.5 watt fast charging, so you can power up your phone quickly while you are on the go.",
@@ -369,23 +399,21 @@ class _Worker:
 
 
 class TestPreviewManager:
-    """按 shop_id 懒启停 HLS 预览转码，默认测试模式的推流落点。"""
+    """测试模式预览登记；实际低延迟 FLV 由上游广播器提供，不再额外起 ffmpeg 转码。"""
 
     def __init__(self):
-        self._workers: dict[str, _Worker] = {}
+        self._shops: set[str] = set()
+        self._workers: dict[str, _Worker] = {}  # 兼容旧 HLS worker 管理
         self._lock = threading.Lock()
 
     def ensure(self, shop_id: str) -> bool:
         with self._lock:
-            w = self._workers.get(shop_id)
-            if w is None:
-                w = _Worker(shop_id)
-                self._workers[shop_id] = w
-            w.start()
-            return True
+            self._shops.add(shop_id)
+        return True
 
     def stop(self, shop_id: str) -> None:
         with self._lock:
+            self._shops.discard(shop_id)
             w = self._workers.pop(shop_id, None)
         if w is not None:
             w.stop()
@@ -393,6 +421,7 @@ class TestPreviewManager:
 
     def stop_all(self) -> None:
         with self._lock:
+            self._shops.clear()
             workers = list(self._workers.values())
             self._workers.clear()
         for w in workers:
@@ -400,8 +429,7 @@ class TestPreviewManager:
 
     def status(self) -> dict:
         with self._lock:
-            return {sid: {"running": bool(w.proc and w.proc.poll() is None)}
-                    for sid, w in self._workers.items()}
+            return {sid: {"mode": "flv_proxy", "running": True} for sid in self._shops}
 
 
 def hls_url(shop_id: str) -> str:
