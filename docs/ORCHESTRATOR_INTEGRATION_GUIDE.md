@@ -752,7 +752,7 @@ SKU 错配拒绝：
 | **所有请求 502 / 平台 HTML** | 入口端口漂移，或请求没打到网关 | 核对控制台当前映射端口，改用 `servers[0]` HTTPS 域名；看网关日志有无 `[GW]` 行 |
 | **start 超时** | 8010 首次加载 1080p 形象较慢 | 网关上游超时已放宽至 120s，客户端超时也要 ≥120s |
 | **画面糊 / 卡顿** | VP8/H264 码率低或多店并发超过 CPU 预算 | 检查 `actual avg final fps` 是否 ≥25；3 店并发送 `720x1280`，1080p 建议 1–2 店 |
-| **测试页延迟 3–5s / 缓冲堆积** | 走了 HLS（LL-HLS part-hold-back 0.5s + 播放器回退 1s + MSE 缓冲膨胀），或多路空转 ffmpeg 抢 CPU | 测试页已切 HTTP-FLV 低延迟链路（`/preview/flv/{shop_id}`，flv.js 关 stash、缓冲 >0.9s 追帧），画面顶部实时显示延迟；同时把 `HLS_BRIDGE_SHOPS` 收窄到当前在播店铺，停掉空转转码 |
+| **测试页延迟 3–5s / 缓冲堆积** | 走了 HLS（LL-HLS part-hold-back 0.5s + 播放器回退 1s + MSE 缓冲膨胀），或多路空转 ffmpeg 抢 CPU | 测试页已切 HTTP-FLV 低延迟链路（`/preview/flv/{shop_id}`，flv.js 关 stash、缓冲 >0.35s 追帧至 end−0.1s，250ms 轮询），画面顶部实时显示延迟；8188 广播器直连 `rtsp://127.0.0.1:8556/live/{shop_id}`，只保留 1 路转码，`HLS_BRIDGE_SHOPS` 默认留空（仅需要 HLS 中转时再启用） |
 | **网关重启后店铺全没了** | 店铺会话只在内存，不落盘 | 这是设计行为；编排端巡检 `/health` 发现缺失即重新 `start` |
 
 > **测试页延迟链路**：`8010 (WHIP) → MediaMTX → hls_bridge (H264/AAC) → 8188 FLVBroadcaster (zerolatency/no-lookahead) → 网关 /preview/flv/{shop_id} → flv.js`。此前 2.6s→0.85s 的优化只作用于 8188 FLV 页面；测试页原用 HLS，未继承这些参数，故一度卡到 3–5s。现在两者共用同一条低延迟 FLV 广播，端到端 <2s（页面顶部可看分解：播放缓冲 + 流延迟）。HLS 代理 `/preview/hls/...` 仅作兼容保留，默认不再额外起转码进程。
@@ -788,6 +788,8 @@ SKU 错配拒绝：
 | 单套素材内存 | 1080×1920 每帧约 6.2 MB；5 秒 idle ≈0.8 GB，25 秒动作 ≈3.9 GB | 构建逐帧落盘；开播预算 `LIVE_ASSET_MAX_MB=6144`、落盘预算 `LIVE_ASSET_MAX_DISK_MB=4096` |
 | 并发 CPU（14 核实测估算） | 544×960 ≈1.7 核/路；720×1280 ≈2.5 核/路；1080×1920 ≈3.4 核/路 | 1080p 建议 1–2 店；看 `actual avg final fps` 是否低于 25 |
 | 生产验收 | 25 FPS、连续运行、断流重连、内容审核、人工接管、平台合规、成本上限 | 至少全部过一遍再上正式直播间 |
+
+**测试页延迟构成与下限**：画面顶部「延迟 = 播放缓冲 + 流延迟」，实测流延迟（`now - latest_video_recv_time`）为 **0.003–0.03s**；浏览器端 MSE 留 0.1–0.35s 缓冲（超过 0.35s 追帧到 `end-0.1s`，250ms 轮询），因此端到端稳态约 **0.15–0.35s**。要做到 0.01s（10ms）端到端不可行：25 FPS 单帧间隔就是 40ms，公网 TLS/RTT 单程 60–260ms，浏览器 MSE 解码与合成至少需留 2–3 帧防抖；即使换成 WebRTC/WHEP 直出，公网上通常也在 100–200ms。降低延迟真正有效的手段是**减少重复转码**（8188 广播器直连 `rtsp://127.0.0.1:8556/live/{shop_id}`，只做一次 VP8/Opus→H264/AAC）和**保证 8010 推理帧率 ≥25**（单路转码后实测由 ~25 升至 37–40 FPS），而不是继续压播放缓冲到 0（会引发反复卡顿）。
 
 ### 9.3 AI 视频素材提示词模板（执行端运维 / 素材生产参考）
 
@@ -857,7 +859,7 @@ curl -s -X POST "$BASE/v1/shops" \
 | `LIVE_GATEWAY_ACCESS_LOG` | `1` | 结构化访问日志开关 |
 | `LIVE_PREVIEW_BASE` | 空（按请求入口生成） | 测试页 `preview_url` 公网基地址 |
 | `LIVE_PREVIEW_FLV_URL` / `LIVE_PREVIEW_FLV_STATUS_URL` | `http://127.0.0.1:8188/flv/live/stream` / `.../flv/status` | 测试页低延迟 FLV 与延迟指标上游 |
-| `HLS_BRIDGE_SHOPS` | `shop_a,shop_b,shop_c` | hls_bridge 转码店铺列表；只开当前在播店可显著降 CPU |
+| `HLS_BRIDGE_SHOPS` | 空 | hls_bridge 转码店铺列表（生成 `/live/view_{shop_id}`，仅 HLS 中转/旧消费者需要）；默认关闭，避免多余一路 4000k 转码抢 CPU |
 | `LIVE_PUBLIC_VOICE` | `en-US-AriaNeural` | 公共音色兜底名 |
 | `LIVE_PREVIEW_CJK_VOICE` | `zh-CN-XiaoxiaoNeural` | `en-*` 公共音色收到中文话术时的自动兜底音色 |
 | `LIVE_FALLBACK_PUBLIC_VOICE` | `1` | 未注册克隆音色时自动降级公共音色 |
@@ -874,7 +876,7 @@ curl -s -X POST "$BASE/v1/shops" \
 | `LIVE_CLIP_QC_STRICT` | `0` | 设 1 时亮度跳变直接判质检失败 |
 | `LIVE_ALLOW_HTTP_CALLBACK` | 未设 | 同机联调设 1 允许 http Webhook |
 | `LIVE_PROXY_PORT` | `8186` | 老版单店演示页端口（云端 8188 设为 8188） |
-| `LIVE_PROXY_RTSP` | `rtsp://127.0.0.1:8556/live/stream` | 老版演示页拉流源 |
+| `LIVE_PROXY_RTSP` | `rtsp://127.0.0.1:8556/live/stream` | 老版演示页/测试页 FLV 拉流源；云端直连 `rtsp://127.0.0.1:8556/live/shop_a`（VP8/Opus 一次转成 H264/AAC FLV，省掉中转重编码） |
 | `LIVE_SPEAK_START_TIMEOUT` | `25` | 已 accepted 的 speak 等待引擎 `status:start` 超时秒数，超时补发 `status:failed(reason=speak_start_timeout)` |
 | `LIVE_SPEAK_END_TIMEOUT` | `90` | 收到 `status:start` 后等待 `status:end` 的下限秒数（长话术按文本长度/3 放宽，上限 300s），超时补发 `status:failed(reason=speak_end_timeout)` |
 
