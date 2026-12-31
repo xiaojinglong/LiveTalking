@@ -181,7 +181,7 @@ write_conf lt-hls-bridge <<EOF
 [program:lt-hls-bridge]
 directory=$LT
 command=$PY -u $LT/tools/hls_bridge.py
-environment=HLS_BRIDGE_SHOPS="${LT_HLS_SHOPS:-shop_a}",HLS_BRIDGE_RTSP_HOST="127.0.0.1:8556"
+environment=HLS_BRIDGE_SHOPS="${LT_HLS_SHOPS:-}",HLS_BRIDGE_RTSP_HOST="127.0.0.1:8556"
 autostart=true
 autorestart=true
 startsecs=3
@@ -216,7 +216,7 @@ if [ "${LT_NO_RESTART:-0}" = "1" ]; then
 fi
 supervisorctl reread
 supervisorctl update
-supervisorctl restart lt-mediamtx lt-voice-service lt-live-gateway lt-test-avatar lt-hls-bridge || true
+supervisorctl restart lt-mediamtx lt-voice-service lt-live-gateway lt-test-avatar || true
 sleep 3
 
 wait_http() {

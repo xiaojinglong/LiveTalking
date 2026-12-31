@@ -186,7 +186,7 @@ function play(){
       { type:'flv', url:SRC, isLive:true, hasAudio:true, hasVideo:true },
       { enableStashBuffer:false, stashInitialSize:128, lazyLoad:false, enableWorker:false,
         fixAudioTimestampGap:true, autoCleanupSourceBuffer:true,
-        liveBufferLatencyChasing:true, liveBufferLatencyMaxLatency:0.9, liveBufferLatencyMinRemain:0.25 }
+        liveBufferLatencyChasing:true, liveBufferLatencyMaxLatency:0.35, liveBufferLatencyMinRemain:0.1 }
     );
     flv.attachMediaElement(v);
     flv.load();
@@ -211,7 +211,7 @@ function play(){
     retryTimer = setTimeout(play, Math.min(8000, 1000 * ++retry));
   });
 }
-/* 追帧 + 延迟分解：MSE 缓冲超过 0.9s 就跳到 end-0.25s，避免越积越大 */
+/* 追帧 + 延迟分解：MSE 缓冲超过 0.35s 就跳到 end-0.1s，稳态留 2-3 帧防抖 */
 let flvStatus = {now:0, latest_video_recv_time:0};
 async function pollLatency(){
   try {
@@ -221,7 +221,7 @@ async function pollLatency(){
   if (v.paused || !v.buffered.length || document.hidden) return;
   const end = v.buffered.end(v.buffered.length - 1);
   const ahead = Math.max(0, end - v.currentTime);
-  if (ahead > 0.9){ try { v.currentTime = end - 0.25; } catch(e){} }
+  if (ahead > 0.35){ try { v.currentTime = end - 0.1; } catch(e){} }
   const age = flvStatus.now && flvStatus.latest_video_recv_time
     ? Math.max(0, flvStatus.now - flvStatus.latest_video_recv_time) : 0;
   if (age > 0 && v.currentTime > 0){
@@ -232,7 +232,7 @@ async function pollLatency(){
     el.title = '播放缓冲 ' + ahead.toFixed(2) + 's + 流延迟 ' + age.toFixed(2) + 's';
   }
 }
-setInterval(pollLatency, 1000);
+setInterval(pollLatency, 250);
 const DEMO_LINES = [
   "Hi everyone, welcome to our live demo. Today we are showing this 20,000 milliamp hour power bank.",
   "It supports 22.5 watt fast charging, so you can power up your phone quickly while you are on the go.",

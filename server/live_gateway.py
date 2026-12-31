@@ -1370,7 +1370,8 @@ def create_app():
         if not SHOP_ID_RE.fullmatch(sid):
             return err("invalid shop_id")
         return web.Response(text=preview_mod.render_preview_page(sid),
-                            content_type="text/html", charset="utf-8")
+                            content_type="text/html", charset="utf-8",
+                            headers={"Cache-Control": "no-store"})
 
     # 测试页话术事件流：免鉴权只读，只转发白名单字段，不泄露凭据/回调地址/内部 payload
     async def preview_events(request):
