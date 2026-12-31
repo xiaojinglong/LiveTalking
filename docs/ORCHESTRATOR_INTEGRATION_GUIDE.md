@@ -3,6 +3,8 @@
 > **这份文档是给人看的**：讲清楚这套系统是干什么的、数据怎么流动、按什么顺序调接口、每个接口怎么发请求、出错怎么查。
 >
 > **机器导入用另一份**：`docs/executor_api.openapi.json` 是唯一对外 API 契约（OpenAPI 3.0.3，可直接导入 Postman / Apifox）。两者描述同一套接口；字段定义以 OpenAPI 契约为准，本文负责解释和串流程。
+>
+> **编排端实现主循环看精简版**：`docs/ORCHESTRATOR_RUNBOOK.md` 是「照着做」的运行流程规格——只讲一场直播的调用序列、事件确认、状态机、伪代码与验收清单；本文是全量参考手册，两者顺序一致。
 
 ---
 
@@ -411,6 +413,7 @@ sequenceDiagram
 - 需要立刻闭嘴时发 `{"shop_id":"shop_a","cmd":"interrupt","request_id":"shop_a-r1-i1"}`。
 - **Shopee 禁止纯预录循环**：话术节奏应由评论问答、库存变化、真实互动事件驱动，不要写死无限重复同一段录音。
 - **完整可运行示例**：`python tools/simulate_live_run.py --base <基地址> --shop shop_a --with-action-pack`（测试模式，不推 Shopee），按上述顺序演练开场白 + 2 个 SKU 的拿放讲解 + 收尾，并逐条打印 SSE 回执与耗时。
+- **给编排端实现者的精简流程规格**：`docs/ORCHESTRATOR_RUNBOOK.md`，含逐步调用序列表、可复制请求模板、主循环伪代码、异常重试规则、实测耗时基线与交付自检清单；本节内容与之等价，按实现视角重排。
 
 ### 阶段 6（可选）：插播商品展示片段 clip
 
