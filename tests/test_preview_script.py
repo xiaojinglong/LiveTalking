@@ -140,6 +140,43 @@ class PreviewScriptTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(js.status, 200)
         self.assertGreater(len(await js.read()), 10000)
 
+    async def test_multiple_sse_subscribers_all_receive_events(self):
+        """多个编排端/测试页同时连 SSE 时，每条事件必须广播给所有连接，不能互相抢。"""
+        await self._start(False)
+        headers = {"X-Gateway-Token": "test-token"}
+        conns = [
+            await self.client.get("/v1/events?shop_id=shop_a", headers=headers),
+            await self.client.get("/v1/events?shop_id=shop_a", headers=headers),
+            await self.client.get("/preview/events/shop_a"),
+        ]
+        for r in conns:
+            self.assertEqual(r.status, 200)
+
+        async def read_event(resp):
+            async for line in resp.content:
+                s = line.decode("utf-8", "replace").strip()
+                if s.startswith("data: ") and "broadcast-check" in s:
+                    return json.loads(s[6:])
+            return None
+
+        readers = [asyncio.create_task(read_event(r)) for r in conns]
+        await asyncio.sleep(0.1)
+        await self.gw._emit({
+            "event": "status", "shop_id": "shop_a", "status": "end",
+            "text": "broadcast-check", "request_id": "bc-1",
+            "callback_url": "https://secret.example/hook", "payload": {"internal": "secret"},
+        })
+        results = await asyncio.wait_for(asyncio.gather(*readers), timeout=5)
+        for i, d in enumerate(results):
+            self.assertIsNotNone(d)
+            self.assertEqual(d["request_id"], "bc-1")
+            self.assertNotIn("callback_url", d)
+            if i == 2:  # 预览页只暴露白名单字段
+                self.assertNotIn("payload", d)
+                self.assertNotIn("run_id", d)
+        for r in conns:
+            r.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,6 +52,8 @@ class ShopBindingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["shop_id"], "shop_b")
         self.assertEqual(data["status"], "started")
 
+        live_calls = [c[2]["action"] for c in self.calls if c[1].endswith("/api/live/shops")]
+        self.assertEqual(live_calls, ["stop", "start"])
         start_call = next(c for c in self.calls if c[1].endswith("/api/live/shops") and c[2]["action"] == "start")
         params = start_call[2]["params"]
         self.assertEqual(params["avatar"], "host_b_idle_1080")

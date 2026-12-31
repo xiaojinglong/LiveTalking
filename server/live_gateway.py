@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import hmac
 import ipaddress
 import json
@@ -166,6 +167,9 @@ class Gateway:
     def __init__(self):
         self.shops: dict[str, ShopState] = {}
         self.event_queue: asyncio.Queue = asyncio.Queue(maxsize=4000)
+        # SSE 广播订阅者：每条事件向所有连接各投一份，避免多订阅者从共享队列互相抢事件
+        self.event_subscribers: set[asyncio.Queue] = set()
+        self.recent_events: deque = deque(maxlen=50)
         self.watchers: dict[str, asyncio.Task] = {}
         self.client: ClientSession | None = None
         self.builder = None
@@ -270,6 +274,12 @@ class Gateway:
             self.event_queue.put_nowait(event)
         except asyncio.QueueFull:
             pass
+        self.recent_events.append(event)
+        for sub in tuple(self.event_subscribers):
+            try:
+                sub.put_nowait(dict(event))
+            except asyncio.QueueFull:
+                pass
         cb = event.get("callback_url") or (
             self.shops[event["shop_id"]].callback_url if event.get("shop_id") in self.shops else ""
         )
@@ -292,6 +302,22 @@ class Gateway:
                     logger.warning("callback http=%d shop=%s", resp.status, event.get("shop_id"))
         except Exception as exc:
             logger.warning("callback failed shop=%s: %s", event.get("shop_id"), exc)
+
+    def subscribe_events(self, sid: str = "", maxsize: int = 1000) -> asyncio.Queue:
+        """注册独立 SSE 订阅队列，并补齐连接瞬间最近 5 秒事件（断线重连不漏）。"""
+        q: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
+        now = time.time()
+        for ev in tuple(self.recent_events):
+            if sid and ev.get("shop_id") != sid:
+                continue
+            if now - float(ev.get("ts", now)) > 5:
+                continue
+            try:
+                q.put_nowait(dict(ev))
+            except asyncio.QueueFull:
+                break
+        self.event_subscribers.add(q)
+        return q
 
     # ── speak 在途追踪：TTS 失败/打断时补发明确终态，避免编排端任务悬空 ────
 
@@ -516,6 +542,14 @@ class Gateway:
                 # 否则 8010 会回退全局环境变量动作包，与自定义高清形象尺寸不匹配。
                 params["action_pack"] = body.get("action_pack")
                 push_url = body.get("push_url") or PUSH_URL_TPL.replace("{shop_id}", sid)
+                # 先清掉 8010 上可能残留的同名会话：否则 /api/live/shops start 会返回
+                # already_running，导致本次下发的 avatar / action_pack / refaudio 不生效。
+                try:
+                    await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
+                        "action": "stop", "shop_id": sid,
+                    }, timeout=30)
+                except Exception:
+                    pass
                 try:
                     code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
                         "action": "start", "shop_id": sid, "params": params, "push_url": push_url,
@@ -1170,31 +1204,22 @@ class Gateway:
             "Connection": "keep-alive",
         })
         await resp.prepare(request)
-        queue = asyncio.Queue(maxsize=1000)
-        # 独立订阅，避免多个 SSE 消费彼此的事件
-        async def relay_loop():
-            while True:
-                ev = await self.event_queue.get()
-                if sid and ev.get("shop_id") != sid:
-                    continue
-                clean = {k: v for k, v in ev.items() if k != "callback_url"}
-                try:
-                    queue.put_nowait(clean)
-                except asyncio.QueueFull:
-                    pass
-        task = asyncio.create_task(relay_loop())
+        queue = self.subscribe_events(sid, maxsize=1000)
         try:
             await resp.write(b"event: ready\ndata: {}\n\n")
             while True:
                 try:
                     ev = await asyncio.wait_for(queue.get(), timeout=15)
-                    await resp.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8"))
+                    if sid and ev.get("shop_id") != sid:
+                        continue
+                    clean = {k: v for k, v in ev.items() if k != "callback_url"}
+                    await resp.write(f"data: {json.dumps(clean, ensure_ascii=False)}\n\n".encode("utf-8"))
                 except asyncio.TimeoutError:
                     await resp.write(b": keepalive\n\n")
         except (asyncio.CancelledError, ConnectionResetError):
             pass
         finally:
-            task.cancel()
+            self.event_subscribers.discard(queue)
         return resp
 
 
@@ -1384,34 +1409,24 @@ def create_app():
             "Connection": "keep-alive", "X-Accel-Buffering": "no",
         })
         await resp.prepare(request)
-        queue = asyncio.Queue(maxsize=200)
+        queue = gw.subscribe_events(sid, maxsize=200)
         allow = {"event", "shop_id", "status", "text", "request_id", "sku_id", "ts",
                  "speaking", "relay_up", "is_true_live", "reason"}
-
-        async def relay_loop():
-            while True:
-                ev = await gw.event_queue.get()
-                if ev.get("shop_id") != sid:
-                    continue
-                clean = {k: v for k, v in ev.items() if k in allow}
-                try:
-                    queue.put_nowait(clean)
-                except asyncio.QueueFull:
-                    pass
-
-        task = asyncio.create_task(relay_loop())
         try:
             await resp.write(b"event: ready\ndata: {}\n\n")
             while True:
                 try:
                     ev = await asyncio.wait_for(queue.get(), timeout=15)
-                    await resp.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8"))
+                    if ev.get("shop_id") != sid:
+                        continue
+                    clean = {k: v for k, v in ev.items() if k in allow}
+                    await resp.write(f"data: {json.dumps(clean, ensure_ascii=False)}\n\n".encode("utf-8"))
                 except asyncio.TimeoutError:
                     await resp.write(b": keepalive\n\n")
         except (asyncio.CancelledError, ConnectionResetError):
             pass
         finally:
-            task.cancel()
+            gw.event_subscribers.discard(queue)
         return resp
 
     app.router.add_get("/preview/hls.min.js", preview_js)
