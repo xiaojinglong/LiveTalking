@@ -852,7 +852,12 @@ class Gateway:
             return err(f"clip asset not found: {key[:60]}", 404)
         duration = float(body.get("duration") or asset.get("duration") or 0)
         duration = max(0.5, min(duration, CLIP_PLAYBACK_MAX_SEC))
-        mode = os.environ.get("LIVE_CLIP_PLAYBACK_MODE", "record").strip().lower()
+        # switch 会真实改动 8030 relay 的推流源，只允许在 is_true_live=1 真播会话
+        # （start 时已通过 /credentials 在 relay 注册 worker）上生效；预览会话一律
+        # record（测试页叠加预览），否则全局开 switch 后预览店调 /source 会因
+        # "未知店铺" 失败并连带破坏叠加预览。
+        configured = os.environ.get("LIVE_CLIP_PLAYBACK_MODE", "record").strip().lower()
+        mode = "switch" if (configured == "switch" and getattr(st, "true_live", False)) else "record"
         # 播放片段前打断当前口播，避免与片段原声叠音
         try:
             await self._internal("POST", f"{INTERNAL_BASE}/interrupt_talk", {"sessionid": sid})
