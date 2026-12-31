@@ -752,7 +752,10 @@ SKU 错配拒绝：
 | **所有请求 502 / 平台 HTML** | 入口端口漂移，或请求没打到网关 | 核对控制台当前映射端口，改用 `servers[0]` HTTPS 域名；看网关日志有无 `[GW]` 行 |
 | **start 超时** | 8010 首次加载 1080p 形象较慢 | 网关上游超时已放宽至 120s，客户端超时也要 ≥120s |
 | **画面糊 / 卡顿** | VP8/H264 码率低或多店并发超过 CPU 预算 | 检查 `actual avg final fps` 是否 ≥25；3 店并发送 `720x1280`，1080p 建议 1–2 店 |
+| **测试页延迟 3–5s / 缓冲堆积** | 走了 HLS（LL-HLS part-hold-back 0.5s + 播放器回退 1s + MSE 缓冲膨胀），或多路空转 ffmpeg 抢 CPU | 测试页已切 HTTP-FLV 低延迟链路（`/preview/flv/{shop_id}`，flv.js 关 stash、缓冲 >0.9s 追帧），画面顶部实时显示延迟；同时把 `HLS_BRIDGE_SHOPS` 收窄到当前在播店铺，停掉空转转码 |
 | **网关重启后店铺全没了** | 店铺会话只在内存，不落盘 | 这是设计行为；编排端巡检 `/health` 发现缺失即重新 `start` |
+
+> **测试页延迟链路**：`8010 (WHIP) → MediaMTX → hls_bridge (H264/AAC) → 8188 FLVBroadcaster (zerolatency/no-lookahead) → 网关 /preview/flv/{shop_id} → flv.js`。此前 2.6s→0.85s 的优化只作用于 8188 FLV 页面；测试页原用 HLS，未继承这些参数，故一度卡到 3–5s。现在两者共用同一条低延迟 FLV 广播，端到端 <2s（页面顶部可看分解：播放缓冲 + 流延迟）。HLS 代理 `/preview/hls/...` 仅作兼容保留，默认不再额外起转码进程。
 
 ### 8.4 访问日志怎么读
 
@@ -853,6 +856,8 @@ curl -s -X POST "$BASE/v1/shops" \
 | `LIVE_GATEWAY_AVOID_404` | `1` | 404 映射为 400 JSON，避免平台替换成 HTML |
 | `LIVE_GATEWAY_ACCESS_LOG` | `1` | 结构化访问日志开关 |
 | `LIVE_PREVIEW_BASE` | 空（按请求入口生成） | 测试页 `preview_url` 公网基地址 |
+| `LIVE_PREVIEW_FLV_URL` / `LIVE_PREVIEW_FLV_STATUS_URL` | `http://127.0.0.1:8188/flv/live/stream` / `.../flv/status` | 测试页低延迟 FLV 与延迟指标上游 |
+| `HLS_BRIDGE_SHOPS` | `shop_a,shop_b,shop_c` | hls_bridge 转码店铺列表；只开当前在播店可显著降 CPU |
 | `LIVE_PUBLIC_VOICE` | `en-US-AriaNeural` | 公共音色兜底名 |
 | `LIVE_PREVIEW_CJK_VOICE` | `zh-CN-XiaoxiaoNeural` | `en-*` 公共音色收到中文话术时的自动兜底音色 |
 | `LIVE_FALLBACK_PUBLIC_VOICE` | `1` | 未注册克隆音色时自动降级公共音色 |
