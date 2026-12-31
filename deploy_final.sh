@@ -153,7 +153,7 @@ write_conf lt-test-avatar <<EOF
 [program:lt-test-avatar]
 directory=$LT
 command=$PY -u app.py --transport rtcpush --push_url http://127.0.0.1:8890/live/{shop_id}/whip --model wav2lip --avatar_id $DEFAULT_AVATAR --batch_size 2 --tts edgetts --REF_FILE $DEFAULT_REF --max_session 5 --listenport 8010
-environment=LIVE_GATEWAY_TOKEN="$TOKEN",LIVE_VOICE_SERVICE="http://127.0.0.1:8021",LIVE_S3FD_MODEL="$MODELS_DIR/s3fd.pth"
+environment=LIVE_GATEWAY_TOKEN="$TOKEN",LIVE_VOICE_SERVICE="http://127.0.0.1:8021",LIVE_S3FD_MODEL="$MODELS_DIR/s3fd.pth",LIVE_SHOP_IDS="${LT_SHOP_IDS:-shop_a}"
 autostart=true
 autorestart=true
 startsecs=2
