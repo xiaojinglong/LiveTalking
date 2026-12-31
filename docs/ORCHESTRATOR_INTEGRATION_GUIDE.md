@@ -44,7 +44,7 @@ flowchart LR
     M -->|H264/AAC 6Mbps CBR| R["8030 转推控制<br/>shopee_relay"]
     R -->|RTMP| S["Shopee 直播间<br/>观众可见"]
 
-    M -.->|测试模式 HLS| P["GET /preview/{shop_id}<br/>浏览器观看页"]
+    M -.->|测试模式低延迟 FLV（只读）| P["GET /preview/{shop_id}<br/>浏览器观看页"]
     G -.->|status / action / heartbeat| A
 ```
 
@@ -629,14 +629,18 @@ curl -s "$BASE/v1/clip-playbacks/shop_a-r5-c1" -H "X-Gateway-Token: $TOKEN"
 
 SSE 长连接，可选 `?shop_id=shop_a` 过滤；也支持 Webhook（见第 7 节）。
 
-### 6.10 默认测试直播页（免鉴权）
+### 6.10 默认测试直播页（免鉴权、纯只读）
+
+页面**只接收编排端通过 `POST /v1/command cmd=speak` 下发的话术**并实时显示字幕与历史，不自带自动演示、不提供输入框、不向 8010 发送任何话术；也没有任何免鉴权的话术写入接口。
 
 | 路径 | 用途 |
 |---|---|
-| `GET /preview/{shop_id}` | 测试模式 HLS 观看页，顶部标识「测试直播 · 未推 Shopee」；默认静音自动播放，点右下角「开启声音」 |
+| `GET /preview/{shop_id}` | 测试模式低延迟 HTTP-FLV 观看页，顶部标识「测试直播 · 未推 Shopee」与实时延迟；默认静音自动播放，点画面任意位置开启主播声音 |
 | `GET /preview` | 默认店铺观看页（`?shop_id=` 可指定，否则取当前活跃店或 `shop_a`） |
-| `GET /preview/hls.min.js` | 本地内置 hls.js，不依赖 CDN |
-| `GET /preview/hls/{shop_id}/index.m3u8` | HLS 播放列表（也供 VLC 直接拉流） |
+| `GET /preview/flv.min.js` / `GET /preview/flv/{shop_id}` | 本地内置 flv.js 与低延迟 FLV 流代理 |
+| `GET /preview/flv/status/{shop_id}` | 流延迟指标（供页面显示「播放缓冲 + 流延迟」） |
+| `GET /preview/events/{shop_id}` | 只读白名单话术事件流（不含凭据或回调地址） |
+| `GET /preview/hls.min.js` / `GET /preview/hls/{shop_id}/...` | HLS 兼容代理（不额外起转码，供 VLC 等拉流） |
 
 ---
 
