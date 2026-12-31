@@ -200,8 +200,13 @@ function play(){
     clearTimeout(retryTimer);
     retryTimer = setTimeout(play, Math.min(8000, 1000 * ++retry));
   }
-  if (flv) flv.on(window.flvjs.Events.ERROR, ()=>{
-    setState('信号未就绪，自动重连中…', 'bad');
+  if (flv) flv.on(window.flvjs.Events.ERROR, async ()=>{
+    let msg = '信号未就绪，自动重连中…';
+    try {
+      const probe = await fetch(SRC, {method: 'HEAD'});
+      if (probe.status === 409) msg = '编排端已停止本场测试直播，等待重新 start（自动重连中）';
+    } catch(e){}
+    setState(msg, 'bad');
     clearTimeout(retryTimer);
     retryTimer = setTimeout(play, Math.min(8000, 1000 * ++retry));
   });
