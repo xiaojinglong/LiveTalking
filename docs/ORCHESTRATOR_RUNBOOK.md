@@ -302,7 +302,32 @@ POST("/v1/shops", {"action":"stop","shop_id":shop_id})
 补充：
 - **客户端超时**：`start` ≥120s，普通 `command` ≥20s，SSE 自带 keepalive 不要设短读超时。
 - **音色**：中文话术配 `en-*` 公共音色会被网关自动切到中文音色兜底，但**正式 Shopee 东南亚站点应按目标站点语言直接配置对应语种 `refaudio`**，不要依赖兜底。
-- **测试页只读**：`https://8186-.../preview/shop_a` 只显示编排端 `speak` 下发的话术，不会自己生成话术；页面默认静音，点画面任意位置解锁声音。
+- **测试页只读**：`https://8186-.../preview/{shop_id}` 只显示编排端 `speak` 下发的话术，不会自己生成话术；页面默认静音，点画面任意位置解锁声音。
+
+### 7.1 测试页画面/声音是「全局单路」，不按 shop 区分（排查必看）
+
+`/preview/flv/{shop_id}` 与 `/preview/flv/status/{shop_id}` 只校验这个 `shop_id` 的会话存在且非真播，然后**都代理同一个 8188 FLV 广播流**。这个广播流拉哪一路源，由 8188 的 `LIVE_PROXY_RTSP` 决定：
+
+```
+8010 → MediaMTX rtsp://127.0.0.1:8556/live/{某一个店}
+     → 8188 FLVBroadcaster（唯一 1 路 VP8/Opus→H264/AAC）
+     → 网关 /preview/flv/{任意 shop_id} → 所有测试页
+```
+
+**后果**：如果你在推 `961649735`，但 `LIVE_PROXY_RTSP` 还指向 `shop_a`，那么打开 `/preview/961649735` 看到的是 `shop_a` 的静止画面、听不到 `961649735` 的播报，而 8010 里 `961649735` 的 `notify start/end` 和 TTS 音频其实都正常。话术字幕走 `/preview/events/{shop_id}`（按店区分），所以字幕有、画面声音没有，也是这个症状。
+
+**切换方法**（部署方操作，改完约 5 秒生效）：
+
+```bash
+# /etc/supervisor/conf.d/lt-test-proxy.conf
+LIVE_PROXY_RTSP="rtsp://127.0.0.1:8556/live/961649735"
+supervisorctl reread && supervisorctl update && supervisorctl restart lt-test-proxy
+# 验证：curl 该店 /preview/flv/{shop_id}，ffprobe 应看到目标分辨率的 h264 + aac
+```
+
+- 这是当初为降 CPU 砍掉多路转码后的**单路折中**：任意时刻只有 1 个店的画面/声音能被测试页看到。
+- 要 2–3 店同时各自可预览，必须按店各起 1 路 ffmpeg 转码并让网关按 `shop_id` 路由（1080×1920 ≈3.4 核/路），CPU 成本明显上升；生产真播走各自 `stream_config` 推 Shopee，不依赖这条测试页链路。
+- `play_clip` 默认 `record` 模式只记录事件、不切画面，所以"展示视频"也不会出现在测试页上，别据此判断推送失败。
 
 ---
 

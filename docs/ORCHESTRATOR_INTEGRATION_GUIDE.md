@@ -777,6 +777,7 @@ SKU 错配拒绝：
 |---|---|---|
 | **有画面但完全不说话** | ① `start` 不会自动播报，编排端没发 `speak`；② 中文话术配 `en-*` 英文公共音色，EdgeTTS 报 `NoAudioReceived` 整句无声；③ 老 8188 页面输入框走旧 `8010/human`（`sessionid=0`），驱动不了新会话；④ 测试页浏览器默认静音，未点「点击开启主播声音」 | 调 `POST /v1/command cmd=speak` 并等 `status:end`；网关已对 `en-* + 中文` 自动切中文音色（也可直接用中文/目标语种 `refaudio`）；测试页点画面任意位置解锁声音 |
 | **打开 `preview_url` 一直「等待推流信号」** | 店铺未 `start`，或当前是 `is_true_live=1` 真播模式（测试页不转码） | 先默认 `start` 验画面；真播要看 Shopee 后台 |
+| **编排端在推 A 店，但 A 店测试页没声音/画面不动，8010 的 `notify` 却正常** | 测试页 FLV 是**全局单路广播**，由 8188 的 `LIVE_PROXY_RTSP` 决定拉哪一路源；网关 `/preview/flv/{shop_id}` 不按店区分，若还指向 B 店，所有页面看到的都是 B 店画面 | 把 `LIVE_PROXY_RTSP` 改成 `rtsp://127.0.0.1:8556/live/A店` 并 `supervisorctl restart lt-test-proxy`；话术字幕走 `/preview/events/{shop_id}`（按店区分），所以「字幕有、声音画面没有」是典型症状；`play_clip` 默认 `record` 不切画面 |
 | **克隆音色没声音** | `voice:<id>` 未在 8021 注册 | 网关会自动降级 `LIVE_PUBLIC_VOICE`，检查响应 `voice_fallback=true`；要真克隆就用 `kind=voice` 生成音色并确认 `result.registered=true` |
 | **所有请求 502 / 平台 HTML** | 入口端口漂移，或请求没打到网关 | 核对控制台当前映射端口，改用 `servers[0]` HTTPS 域名；看网关日志有无 `[GW]` 行 |
 | **start 超时** | 8010 首次加载 1080p 形象较慢 | 网关上游超时已放宽至 120s，客户端超时也要 ≥120s |
@@ -905,7 +906,7 @@ curl -s -X POST "$BASE/v1/shops" \
 | `LIVE_CLIP_QC_STRICT` | `0` | 设 1 时亮度跳变直接判质检失败 |
 | `LIVE_ALLOW_HTTP_CALLBACK` | 未设 | 同机联调设 1 允许 http Webhook |
 | `LIVE_PROXY_PORT` | `8186` | 老版单店演示页端口（云端 8188 设为 8188） |
-| `LIVE_PROXY_RTSP` | `rtsp://127.0.0.1:8556/live/stream` | 老版演示页/测试页 FLV 拉流源；云端直连 `rtsp://127.0.0.1:8556/live/shop_a`（VP8/Opus 一次转成 H264/AAC FLV，省掉中转重编码） |
+| `LIVE_PROXY_RTSP` | `rtsp://127.0.0.1:8556/live/stream` | 老版演示页/测试页 FLV 拉流源；云端当前为 `rtsp://127.0.0.1:8556/live/961649735`（VP8/Opus 一次转成 H264/AAC FLV，省掉中转重编码）。**全局单路**：`/preview/flv/{任意 shop_id}` 都代理这一路广播流，要预览哪个店就把该值改成对应 `live/{shop_id}` 并 `supervisorctl restart lt-test-proxy`；多店同时各自可看需按店起转码 |
 | `LIVE_SPEAK_START_TIMEOUT` | `25` | 已 accepted 的 speak 等待引擎 `status:start` 超时秒数，超时补发 `status:failed(reason=speak_start_timeout)` |
 | `LIVE_SPEAK_END_TIMEOUT` | `90` | 收到 `status:start` 后等待 `status:end` 的下限秒数（长话术按文本长度/3 放宽，上限 300s），超时补发 `status:failed(reason=speak_end_timeout)` |
 
