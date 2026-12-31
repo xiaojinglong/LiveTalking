@@ -1,4 +1,4 @@
-"""测试直播页话术显示与页面 speak（仅测试模式）"""
+"""测试直播页纯只读话术显示（不产生、不发送任何话术）"""
 import asyncio
 import json
 import unittest
@@ -54,40 +54,21 @@ class PreviewScriptTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200)
         return await r.json()
 
-    async def test_page_renders_subtitle_and_speak_controls(self):
+    async def test_page_is_readonly_subtitle_only(self):
         r = await self.client.get("/preview/shop_a")
         self.assertEqual(r.status, 200)
         html_text = await r.text()
-        for kw in ("实时话术", "正在播报", "让主播说出来", "自动演示话术",
-                   "/preview/events/", "/preview/speak/", "EventSource"):
+        for kw in ("本页只读", "实时话术", "正在播报", "/preview/events/", "EventSource"):
             self.assertIn(kw, html_text)
+        for forbidden in ("让主播说出来", "自动演示话术", "/preview/speak/",
+                          "sendManual", "DEMO_LINES", "DEMO_COOLDOWN_MS", "<input"):
+            self.assertNotIn(forbidden, html_text)
 
-    async def test_preview_speak_works_in_test_mode(self):
+    async def test_page_speak_route_removed(self):
         await self._start(False)
         r = await self.client.post("/preview/speak/shop_a",
-                                   json={"text": "Welcome to our live demo.", "request_id": "preview-t1"})
-        self.assertEqual(r.status, 200)
-        data = await r.json()
-        self.assertEqual(data["code"], 0)
-        self.assertTrue(data["data"]["accepted"])
-        human_calls = [c for c in self.calls if str(c[1]).endswith("/human")]
-        self.assertEqual(len(human_calls), 1)
-        self.assertEqual(human_calls[0][2]["text"], "Welcome to our live demo.")
-        self.assertEqual(human_calls[0][2]["request_id"], "preview-t1")
-
-        # 幂等
-        r2 = await self.client.post("/preview/speak/shop_a",
-                                    json={"text": "again", "request_id": "preview-t1"})
-        self.assertTrue((await r2.json())["data"]["duplicate"])
-        self.assertEqual(len([c for c in self.calls if str(c[1]).endswith("/human")]), 1)
-
-    async def test_preview_speak_blocked_in_true_live_mode(self):
-        await self._start(true_live=True)
-        r = await self.client.post("/preview/speak/shop_a",
-                                   json={"text": "should be blocked", "request_id": "preview-t2"})
+                                   json={"text": "should not be accepted", "request_id": "preview-t1"})
         self.assertEqual(r.status, 400)
-        body = await r.json()
-        self.assertIn("true_live", body["msg"])
         self.assertEqual([c for c in self.calls if str(c[1]).endswith("/human")], [])
 
     async def test_preview_events_only_exposes_allowlisted_fields(self):
@@ -118,16 +99,6 @@ class PreviewScriptTest(unittest.IsolatedAsyncioTestCase):
         for secret in ("callback_url", "payload", "run_id"):
             self.assertNotIn(secret, ev)
 
-    async def test_preview_speak_cjk_auto_switches_voice(self):
-        await self._start(False)
-        r = await self.client.post("/preview/speak/shop_a",
-                                   json={"text": "欢迎来到直播间，今天带来充电宝。",
-                                         "request_id": "preview-cjk-1"})
-        self.assertEqual(r.status, 200)
-        human_calls = [c for c in self.calls if str(c[1]).endswith("/human")]
-        self.assertEqual(len(human_calls), 1)
-        self.assertEqual(human_calls[0][2]["tts"]["ref_file"], gw_mod.PREVIEW_CJK_VOICE)
-
     async def test_command_cjk_speak_auto_switches_voice(self):
         await self._start(False)
         r = await self.client.post("/v1/command",
@@ -152,10 +123,10 @@ class PreviewScriptTest(unittest.IsolatedAsyncioTestCase):
         human_calls = [c for c in self.calls if str(c[1]).endswith("/human")]
         self.assertEqual(human_calls[0][2]["tts"]["ref_file"], "zh-CN-YunxiNeural")
 
-    async def test_page_has_sound_unlock_and_demo_cooldown(self):
+    async def test_page_has_sound_unlock(self):
         r = await self.client.get("/preview/shop_a")
         html_text = await r.text()
-        for kw in ("点击开启主播声音", "unmute()", "audiostate", "DEMO_COOLDOWN_MS",
+        for kw in ("点击开启主播声音", "unmute()", "audiostate",
                    "pointerdown", "paintSound()"):
             self.assertIn(kw, html_text)
 

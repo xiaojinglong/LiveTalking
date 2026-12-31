@@ -22,9 +22,8 @@
   GET  /v1/clips/{job_id}/video 下载 clip 成片（旧契约兼容）
   GET  /v1/clip-playbacks/{rid} 查询 play_clip 播放状态（旧契约兼容）
   GET  /v1/events               事件 SSE（可选 shop_id）
-  GET  /preview[/{shop_id}]     默认测试直播页面（is_true_live 未传时的推流落点，含实时话术与演示输入）
+  GET  /preview[/{shop_id}]     默认测试直播页面（纯只读：只显示编排端下发的话术）
   GET  /preview/events/{sid}    测试页话术事件流（免鉴权只读白名单字段）
-  POST /preview/speak/{sid}     测试页发送话术（仅测试模式，真播拒绝）
 """
 
 from __future__ import annotations
@@ -1415,37 +1414,12 @@ def create_app():
             task.cancel()
         return resp
 
-    # 测试页话术输入：仅 is_true_live=false 时允许，真播模式一律拒绝页面注入
-    async def preview_speak(request):
-        sid = request.match_info["shop_id"]
-        if not SHOP_ID_RE.fullmatch(sid):
-            return err("invalid shop_id")
-        st = gw.shops.get(sid)
-        if st is None:
-            return err("unknown shop: call POST /v1/shops start first", 409)
-        if st.true_live:
-            return err("test page speak is disabled in true_live mode")
-        try:
-            body = await request.json()
-        except Exception:
-            return err("invalid body")
-        text = body.get("text", "")
-        if not isinstance(text, str) or not 1 <= len(text) <= 1000:
-            return err("invalid text")
-        rid = str(body.get("request_id") or ("preview-" + uuid.uuid4().hex[:16]))
-        if not REQ_ID_RE.fullmatch(rid):
-            return err("invalid request_id")
-        if not st.remember(rid, st.run_id):
-            return ok({"duplicate": True, "request_id": rid})
-        return await gw._speak_internal(sid, text, rid)
-
     app.router.add_get("/preview/hls.min.js", preview_js)
     app.router.add_get("/preview/hls/{shop_id}/{path:.*}", preview_hls)
     app.router.add_get("/preview/flv.min.js", preview_flv_js)
     app.router.add_get("/preview/flv/status/{shop_id}", preview_flv_status)
     app.router.add_get("/preview/flv/{shop_id}", preview_flv)
     app.router.add_get("/preview/events/{shop_id}", preview_events)
-    app.router.add_post("/preview/speak/{shop_id}", preview_speak)
     app.router.add_get("/preview/{shop_id}", preview_page)
     app.router.add_get("/preview", preview_page)
 
