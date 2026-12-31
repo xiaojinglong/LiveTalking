@@ -2107,7 +2107,7 @@
       },
       "PlayClipCommand": {
         "type": "object",
-        "description": "插播商品展示成片（非「拿起/放下」动作）；先 interrupt_talk 打断当前口播，播完发 clip_playback_done。request_id 幂等且可用于查询 GET /v1/clip-playbacks/{request_id}。默认 LIVE_CLIP_PLAYBACK_MODE=record 只记录/回传事件、不切换真实推流源，测试页会据 clip_playback_started 叠加预览该资产；部署方设 switch 才会切 8030 relay 推流源（未压测）。「拿起/放下」是 cmd=action lift/lower 的动作帧状态机，需动作形象+动作包，高清形象店会返回 no verified product action configured",
+        "description": "插播商品展示成片（非「拿起/放下」动作）；先 interrupt_talk 打断当前口播，播完发 clip_playback_done。request_id 幂等且可用于查询 GET /v1/clip-playbacks/{request_id}（返回 mode=record/switch）。播放模式按会话分流：所有 is_true_live=0 测试会话以及部署方 LIVE_CLIP_PLAYBACK_MODE=record 时均为 record —— 只记录/回传事件、不切换真实推流源，测试页据 clip_playback_started 叠加预览该资产；仅当 is_true_live=1 真播会话（需 start/update 时下发有效 stream_config 使 heartbeat.relay_up=true）且部署方设 LIVE_CLIP_PLAYBACK_MODE=switch 时才真实切换 8030 relay 推流源：ffmpeg 把成片推到 rtsp://127.0.0.1:8556/live/{shop_id}_clip，POST 8030/source 临时切源，duration 后发 clip_playback_done 并自动恢复默认数字人源（失败发 clip_playback_failed 且自动恢复，reason 含原因）。切源只影响推给 Shopee 的那路画面，不影响 8188 测试页。详见 ORCHESTRATOR_RUNBOOK.md §8.1。串行编排：play_clip 与 speak 不要并行，以 clip_playback_done 作为下一条 speak 的触发条件。「拿起/放下」是 cmd=action lift/lower 的动作帧状态机，需动作形象+动作包，高清形象店会返回 no verified product action configured",
         "required": [
           "shop_id",
           "request_id",
@@ -2365,7 +2365,8 @@
             "enum": [
               "record",
               "switch"
-            ]
+            ],
+            "description": "本次 play_clip 的实际模式：record 只记录事件+测试页叠加预览；switch 真实切换 8030 relay 推流源，仅 is_true_live=1 且 relay_up=true 的真播会话、且部署方设 LIVE_CLIP_PLAYBACK_MODE=switch 时出现"
           },
           "duration": {
             "type": "number"

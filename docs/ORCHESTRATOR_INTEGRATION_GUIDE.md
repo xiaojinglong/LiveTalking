@@ -445,7 +445,11 @@ curl -s -X POST "$BASE/v1/command" \
 curl -s "$BASE/v1/clip-playbacks/shop_a-r5-c1" -H "X-Gateway-Token: $TOKEN"
 ```
 
-默认 `LIVE_CLIP_PLAYBACK_MODE=record`：打断当前口播 + 记录/回传播放事件与状态，**不切换真实推流源**；要真实切换直播画面需部署方设为 `switch`（切的是 8030 relay 的推流源，尚未压测，不建议生产直接开）。
+`LIVE_CLIP_PLAYBACK_MODE` 决定 `play_clip` 是否真的切推流源，**按会话分流**（2026-12-31 修复并实测）：
+
+- `record`（默认，或任何 `is_true_live=0` 测试会话）：打断当前口播 + 记录/回传播放事件与状态，**不切换真实推流源**，测试页叠加预览该成片。全局设成 `switch` 也不会影响测试会话。
+- `switch`（仅对 `is_true_live=1` 且 `stream_config` 已下发有效凭据令 `relay_up=true` 的真播会话生效）：切的是 8030 relay 的推流源 —— ffmpeg 把成片推到 `rtsp://127.0.0.1:8556/live/{shop_id}_clip`，`POST 8030/source` 临时切源，播完 `clip_playback_done` 并自动恢复默认数字人源。完整前置条件、事件与操作步骤见 **Runbook §8.1**。
+- 部署方需设 `LIVE_CLIP_PLAYBACK_MODE=switch` 并重启网关（本环境已固化）；切源只影响推给 Shopee 的那路画面，不影响 8188 测试页（见 7.1 / Runbook §8.1）。
 
 **测试页的叠加预览（2026-12-31 新增）**：测试页 `/preview/{shop_id}` 订阅 `/preview/events/{shop_id}`，收到 `clip_playback_started`（含 `asset_id`、`duration`、`mode`）后会把该 clip 资产叠加在预览画面上播放，角标标注「编排端展示片段 · 测试页叠加预览（真实推流未切源）」，`clip_playback_done` 或播放结束自动收起。这是**只读可视化**，不产生话术、不改变 8010/relay 的推流；别据此判断真播已切源。事件白名单只放行 `asset_id`/`duration`/`mode`，`callback_url`、凭据等内部字段一律不转发。
 
@@ -782,7 +786,7 @@ SKU 错配拒绝：
 | **打开 `preview_url` 一直「等待推流信号」** | 店铺未 `start`，或当前是 `is_true_live=1` 真播模式（测试页不转码） | 先默认 `start` 验画面；真播要看 Shopee 后台 |
 | **编排端在推 A 店，但 A 店测试页没声音/画面不动，8010 的 `notify` 却正常** | 测试页 FLV 是**全局单路广播**，由 8188 的 `LIVE_PROXY_RTSP` 决定拉哪一路源；网关 `/preview/flv/{shop_id}` 不按店区分，若还指向 B 店，所有页面看到的都是 B 店画面 | 把 `LIVE_PROXY_RTSP` 改成 `rtsp://127.0.0.1:8556/live/A店` 并 `supervisorctl restart lt-test-proxy`；话术字幕走 `/preview/events/{shop_id}`（按店区分），所以「字幕有、声音画面没有」是典型症状；`play_clip` 默认 `record` 不切画面 |
 | **中泰混合话术只能读中文，泰文不说话** | 网关 `_cjk_voice_fallback` 检测到 CJK 就把整段 `tts.ref_file` 钉成 `zh-CN-XiaoxiaoNeural`；中文音色读泰文字符会静默跳过（纯泰文用中文/英文音色则整句 `NoAudioReceived`） | 已修复：TTS 层按 Unicode 脚本分段，CJK 段用中文音色、泰文段用 `th-TH-PremwadeeNeural`，拼成一条 PCM 播放；编排端无需改参数。日志出现 `multilang seg script=...` 即为生效；音色可由 `LIVE_TTS_VOICE_CJK/THAI/LATIN` 覆盖、`LIVE_TTS_MULTILANG=0` 关闭 |
-| **推了 `play_clip` 却没看到展示视频 / 没看到拿起放下** | ① `play_clip` 是插播**展示成片**，不是「拿起/放下」动作；② 默认 `record` 不切真实推流源；③ 「拿起/放下」是 `cmd=action lift/lower` 动作状态机，需动作形象 + 动作包，高清形象店实测返回 `no verified product action configured` | 测试页现在会把 `clip_playback_started` 的 clip 资产**叠加预览**（角标标注"真实推流未切源"）；要真播切源设 `LIVE_CLIP_PLAYBACK_MODE=switch`（未压测）；要做拿起放下动作需换成 `wav2lip_host_calm2_20261215` + `wav2lip_host_action33_20261215` 动作包的店，高清形象请保持 `action_pack:null` 空手讲解 |
+| **推了 `play_clip` 却没看到展示视频 / 没看到拿起放下** | ① `play_clip` 是插播**展示成片**，不是「拿起/放下」动作；② 测试会话恒 `record` 不切真实推流源；③ 「拿起/放下」是 `cmd=action lift/lower` 动作状态机，需动作形象 + 动作包，高清形象店实测返回 `no verified product action configured` | 测试页现在会把 `clip_playback_started` 的 clip 资产**叠加预览**（角标标注"真实推流未切源"）；要真播切源需 `is_true_live=1` + 有效 `stream_config`（`relay_up=true`）+ 部署方设 `LIVE_CLIP_PLAYBACK_MODE=switch`，见 Runbook §8.1；要做拿起放下动作需换成 `wav2lip_host_calm2_20261215` + `wav2lip_host_action33_20261215` 动作包的店，高清形象请保持 `action_pack:null` 空手讲解 |
 | **克隆音色没声音** | `voice:<id>` 未在 8021 注册 | 网关会自动降级 `LIVE_PUBLIC_VOICE`，检查响应 `voice_fallback=true`；要真克隆就用 `kind=voice` 生成音色并确认 `result.registered=true` |
 | **所有请求 502 / 平台 HTML** | 入口端口漂移，或请求没打到网关 | 核对控制台当前映射端口，改用 `servers[0]` HTTPS 域名；看网关日志有无 `[GW]` 行 |
 | **start 超时** | 8010 首次加载 1080p 形象较慢 | 网关上游超时已放宽至 120s，客户端超时也要 ≥120s |
@@ -911,7 +915,7 @@ curl -s -X POST "$BASE/v1/shops" \
 | `HLS_BRIDGE_VIDEO_BITRATE` | `4000k` | 预览 HLS 转码码率 |
 | `LIVE_CLIP_DIR` | `./data/cache/clips` | clip 资产/任务/播放状态持久化目录 |
 | `LIVE_CLIP_MAX_BYTES` | `536870912` | 单个 clip 视频大小上限（字节） |
-| `LIVE_CLIP_PLAYBACK_MODE` | `record` | `record` 仅记录事件（测试页会叠加预览 clip，见阶段 6）；`switch` 真实切换 8030 relay 推流源（未压测） |
+| `LIVE_CLIP_PLAYBACK_MODE` | `record` | `record` 仅记录事件（测试页会叠加预览 clip，见阶段 6）；`switch` 仅对 `is_true_live=1` 真播会话真实切换 8030 relay 推流源（2026-12-31 实测，见 Runbook §8.1）；本环境网关已设为 `switch` |
 | `LIVE_CLIP_QC_STRICT` | `0` | 设 1 时亮度跳变直接判质检失败 |
 | `LIVE_ALLOW_HTTP_CALLBACK` | 未设 | 同机联调设 1 允许 http Webhook |
 | `LIVE_PROXY_PORT` | `8186` | 老版单店演示页端口（云端 8188 设为 8188） |

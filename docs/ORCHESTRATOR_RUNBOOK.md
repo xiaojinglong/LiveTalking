@@ -333,7 +333,7 @@ supervisorctl reread && supervisorctl update && supervisorctl restart lt-test-pr
 
 | 编排端指令 | 实际效果 | 当前 `961649735` 是否可用 |
 | --- | --- | --- |
-| `cmd=play_clip`（`clip_asset_id` / `clip_id`） | 插播一段**预先录好的商品展示成片**；先 `interrupt_talk` 打断当前口播，播完发 `clip_playback_done`。`record` 只回事件 + 测试页叠加预览，`switch` 才切推流源 | ✅ 可用：`display_a31f2c92-...` 已登记（5.084s / 720×1280 拖鞋展示成片），编排端本轮推的 `de8b253c-...` 播放状态 `done`、`mode=record` |
+| `cmd=play_clip`（`clip_asset_id` / `clip_id`） | 插播一段**预先录好的商品展示成片**；先 `interrupt_talk` 打断当前口播，播完发 `clip_playback_done`。测试会话恒为 `record`（只回事件 + 测试页叠加预览）；`switch` 只对 `is_true_live=1` 真播会话生效、才真正切推流源（见 §8.1） | ✅ 可用：`display_a31f2c92-...` 已登记（5.084s / 720×1280 拖鞋展示成片），编排端本轮推的 `de8b253c-...` 播放状态 `done`、`mode=record` |
 | `cmd=action` + `action=lift/lower` | 数字人**动作帧状态机**（拿起→展示→放下），不是视频；需要动作形象 + 核对过的动作包 | ❌ 实测返回 `action failed: {'code': -1, 'msg': 'no verified product action configured'}`——该店用的是高清形象 `avatar_49a80ab2-...`，按约束高清形象必须 `action_pack:null`，不支持动作 |
 
 因此"没看到商品拿起放下的视频"的正确解读：本轮编排端推的是 `play_clip`（展示成片插播），不是 `action`；而 `record` 模式下真实推流源没切，所以此前测试页只显示数字人画面。现在测试页会叠加播放该片段（角标标注），能看到商品展示；**"拿起/放下"动作需要换成动作形象店（如 `wav2lip_host_calm2_20261215` + 动作包）才能用**。
@@ -385,6 +385,64 @@ curl -s -X POST "$BASE/v1/shops" \
 - 真播时测试页不再转码（要看画面去 Shopee 后台）；`preview/events` 仍可用于只读话术字幕。
 
 > `stream_config` 校验字段（`session_id` / `allow_status` / `credential` / `allow_production` / `domain_id`）与凭据规则见接入指南 6.2、错误码表见 8.2。
+
+### 8.1 真播时把画面切成商品展示视频（`play_clip` 切源）
+
+测试会话下 `play_clip` 只做「叠加预览」，**真实推流画面（推给 Shopee 的那路）不变**。要让 Shopee 直播间画面真的切换成展示成片，编排端照下面做：
+
+**前置条件（缺一不可，2026-12-31 已固化并实测）**
+
+| # | 条件 | 怎么确认 |
+| --- | --- | --- |
+| 1 | 部署方已设 `LIVE_CLIP_PLAYBACK_MODE=switch` | 网关进程 `/proc/<pid>/environ` 里有该变量；本环境已固定在 supervisor 配置 |
+| 2 | 会话是 `is_true_live=1` 真播 | `/v1/shops` list 里该店 `is_true_live=true`、`destination=shopee` |
+| 3 | `stream_config` 已下发有效凭据，relay 起来了 | `heartbeat.relay_up=true`；`8030/health` 里该店 `relay_up=true`。**没有有效凭据（relay_up=false）时切源接口虽能切本地 RTSP，但没有画面推到 Shopee** |
+| 4 | 有已登记的 clip 资产 | `GET /v1/clip-assets/{asset_id}` 或 `GET /v1/clip-playbacks/{request_id}` 查得到 |
+
+> ⚠️ `switch` **只对真播会话生效**：测试会话（`is_true_live=0`）即使部署方开了 `switch`，也仍然走 `record` + 测试页叠加预览，不会被误切、不会因店铺不在 relay 而失败。这是刻意的分流保护。
+
+**调用序列（与测试模式的节奏完全一样，只是这次画面真变）**
+
+```
+1. 真播 start / update：is_true_live=1 + stream_config  → 等 heartbeat.relay_up=true
+2. （可选）cmd=speak 介绍  → 等 status:end
+3. cmd=play_clip（clip_asset_id=已登记资产）  → 返回 202，mode=switch
+4. 等 SSE/Webhook 的 clip_playback_started（画面已切到成片）
+5. 等 clip_playback_done（播完自动恢复数字人源）  → 再下一条 speak / 下一个 SKU
+```
+
+`play_clip` 请求模板（`duration` 不传则用资产真实时长，上限 `LIVE_CLIP_PLAYBACK_MAX_SEC=180`）：
+
+```bash
+curl -s -X POST "$BASE/v1/command" \
+  -H "X-Gateway-Token: $TOKEN" -H "Content-Type: application/json" \
+  -d '{
+    "shop_id": "shop_a",
+    "cmd": "play_clip",
+    "clip_asset_id": "display_xxxxxxxx-xxxx",
+    "request_id": "<全局唯一>",
+    "run_id": "<本场>",
+    "sku_id": "53203634399"
+  }'
+```
+
+**切源到底做了什么（部署方视角，便于排障）**
+
+`play_clip` 受理后执行端：① `interrupt_talk` 打断口播；② ffmpeg 把该成片以 `-re -stream_loop -1 -c copy -f rtsp` 推到 `rtsp://127.0.0.1:8556/live/{shop_id}_clip`；③ 调 relay 控制接口 `POST 8030/source` 把该店推流源临时切到这条 RTSP；④ 等待 `duration`；⑤ 发 `clip_playback_done` 并用 `source:""` 恢复默认数字人源；⑥ 结束 ffmpeg。全程约 `1.5s 准备 + duration`。
+
+**事件与失败处理**
+
+| SSE / Webhook `status` | 含义 | 编排端动作 |
+| --- | --- | --- |
+| `clip_playback_started` | 已切源、正在播成片 | 不要下一条 `speak`（会被打断或叠音） |
+| `clip_playback_done` | 播完并已恢复数字人源 | 才允许下一条 `speak` / 下一个 SKU |
+| `clip_playback_failed` | 切源失败（如 ffmpeg/relay 异常） | 查 `reason`；执行端会自动恢复源，编排端按取消收口、可重试 |
+
+也可用 `GET /v1/clip-playbacks/{request_id}` 轮询 `status`（`playing`/`done`/`failed`）与 `mode`（`switch`/`record`）兜底。
+
+**切源只影响 Shopee 那路画面，不影响测试页**：8188 测试页是独立单路 FLV 代理（见 §7.1），切源切的是 relay 推给 Shopee 的 RTSP 输入。真播期间要看真实画面请去 Shopee 直播后台；`preview/events` 仍可用于只读话术字幕。
+
+**实测记录（2026-12-31，零外推方式验证链路本身）**：用 relay 已注册但无有效凭据的 `shop_b`（`relay_up=false`，确保不会真推 Shopee）走完整链路，ffmpeg 推 `live/shop_b_clip` 成 `h264/720×1280 + aac`、`8030/source` 切源返回 `ok`、`/health` 的 source 变为 clip 路径、播完 `_play_clip_switch` 发出 `clip_playback_done` 并自动恢复默认源，无残留 ffmpeg；同一时刻全局 `switch` 开着，预览店 `961649735` 的 `play_clip` 仍为 `mode=record/done`、叠加预览不受影响。**真推 Shopee 需编排端在 `stream_config` 下发有效凭据令 `relay_up=true`，这一步未替编排端执行。**
 
 ---
 
