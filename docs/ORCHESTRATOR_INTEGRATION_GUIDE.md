@@ -653,12 +653,26 @@ SSE 长连接，可选 `?shop_id=shop_a` 过滤；也支持 Webhook（见第 7 �
 
 ### 7.1 `status`（播报状态）
 
-`status` 为 `start` 或 `end`，附 `text`。**以 `status:"end"` + `request_id` 匹配作为一句播报完成确认。**
+`status` 为 `start` / `end`，附 `text`。**以 `status:"end"` + `request_id` 匹配作为一句播报完成确认。**
 
 ```json
 {"event":"status","shop_id":"shop_a","run_id":"run_20261231_shop_a_01",
  "request_id":"shop_a-r1-s1","status":"end","sku_id":"SKU-PB01",
  "text":"...","ts":1798021962,"payload":{"status":"end","request_id":"shop_a-r1-s1"}}
+```
+
+**失败终态 `status:"failed"`**：引擎侧 TTS 合成失败（例如 EdgeTTS 返回 `NoAudioReceived`）时按设计不产出音频帧，也就不会发 `status:start/end`。为避免编排端话术任务停在 `CLAIMED` 直到租约到期变成 `UNKNOWN`，网关对每个已 `accepted` 的 `speak` 做在途跟踪，超时或被打断时补发 `status:"failed"`（同样走 SSE 与 Webhook，按 `request_id` 幂等）：
+
+| `reason` | 触发条件 | 编排端处理 |
+|---|---|---|
+| `speak_start_timeout` | 超过 `LIVE_SPEAK_START_TIMEOUT`（默认 25s）仍未收到引擎 `status:start`；常见于 TTS 合成失败 | 标记话术失败，可重试 |
+| `speak_end_timeout` | 已收到 `status:start`，但超过 `min(300, max(LIVE_SPEAK_END_TIMEOUT, 文本长度/3))` 秒仍未收到 `status:end`（默认下限 90s） | 标记话术失败，`interrupt` 后重试 |
+| `interrupted` | `cmd=interrupt`、`play_clip`、`stop` 或 `update` 重建会话打断了在途播报 | 按取消/打断收口 |
+
+```json
+{"event":"status","shop_id":"shop_a","run_id":"livetalking:15:29390708",
+ "request_id":"e66d1cfe-29f9-57f5-b232-0942f992e17e","status":"failed",
+ "reason":"speak_start_timeout","sku_id":"53203634399","ts":1798021962}
 ```
 
 ### 7.2 `action`（动作回执）
@@ -855,6 +869,8 @@ curl -s -X POST "$BASE/v1/shops" \
 | `LIVE_ALLOW_HTTP_CALLBACK` | 未设 | 同机联调设 1 允许 http Webhook |
 | `LIVE_PROXY_PORT` | `8186` | 老版单店演示页端口（云端 8188 设为 8188） |
 | `LIVE_PROXY_RTSP` | `rtsp://127.0.0.1:8556/live/stream` | 老版演示页拉流源 |
+| `LIVE_SPEAK_START_TIMEOUT` | `25` | 已 accepted 的 speak 等待引擎 `status:start` 超时秒数，超时补发 `status:failed(reason=speak_start_timeout)` |
+| `LIVE_SPEAK_END_TIMEOUT` | `90` | 收到 `status:start` 后等待 `status:end` 的下限秒数（长话术按文本长度/3 放宽，上限 300s），超时补发 `status:failed(reason=speak_end_timeout)` |
 
 ### 10.4 联调检查清单（交付前逐项打勾）
 
