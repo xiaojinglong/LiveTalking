@@ -24,12 +24,14 @@ import os
 import pickle
 import re
 import shutil
+import ssl
 import subprocess
 import tempfile
 import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
+from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -116,6 +118,12 @@ def _detect_faces(frames, device, batch_size=16, nosmooth=False):
     return predictions
 
 
+DOWNLOAD_RETRIES = max(1, int(os.environ.get("LIVE_ASSET_DOWNLOAD_RETRIES", "3")))
+# 代理/CDN 偶发 TLS 提前断连（UNEXPECTED_EOF_WHILE_READING）属瞬时错误，重试即可恢复；
+# ValueError（非法 URL、超限、sha256 不符）是确定性错误，不重试。
+_DOWNLOAD_TRANSIENT_ERRORS = (URLError, ssl.SSLError, ConnectionError, TimeoutError, OSError)
+
+
 def _download_source(url: str, sha256: str, dst: Path, max_bytes: int = MAX_BYTES, label: str = "video"):
     u = urlsplit(url)
     if u.scheme != "https" and not (u.scheme == "http" and os.environ.get("LIVE_ASSET_ALLOW_HTTP") == "1"):
@@ -124,21 +132,32 @@ def _download_source(url: str, sha256: str, dst: Path, max_bytes: int = MAX_BYTE
         raise ValueError(f"{label} host is not allowed")
     if sha256 and not re.fullmatch(r"[0-9a-fA-F]{64}", str(sha256)):
         raise ValueError("sha256 must be 64 hex chars")
-    digest = hashlib.sha256()
-    size = 0
-    with urlopen(url, timeout=180) as resp, open(dst, "wb") as out:
-        while True:
-            chunk = resp.read(1024 * 1024)
-            if not chunk:
+    last_exc = None
+    for attempt in range(1, DOWNLOAD_RETRIES + 1):
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with urlopen(url, timeout=180) as resp, open(dst, "wb") as out:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ValueError(f"{label} exceeds size limit")
+                    digest.update(chunk)
+                    out.write(chunk)
+            if sha256 and digest.hexdigest().lower() != str(sha256).lower():
+                raise ValueError(f"{label} sha256 mismatch")
+            return size
+        except _DOWNLOAD_TRANSIENT_ERRORS as exc:
+            last_exc = exc
+            if attempt >= DOWNLOAD_RETRIES:
                 break
-            size += len(chunk)
-            if size > max_bytes:
-                raise ValueError(f"{label} exceeds size limit")
-            digest.update(chunk)
-            out.write(chunk)
-    if sha256 and digest.hexdigest().lower() != str(sha256).lower():
-        raise ValueError(f"{label} sha256 mismatch")
-    return size
+            logger.warning("%s download transient error (attempt %d/%d): %s",
+                           label, attempt, DOWNLOAD_RETRIES, exc)
+            time.sleep(min(2 ** (attempt - 1), 4))
+    raise RuntimeError(f"{label} download failed after {DOWNLOAD_RETRIES} attempts: {last_exc}") from last_exc
 
 
 def _make_contact_sheet(frames, out_path: Path, step: int = 0, max_cells: int = 48):
