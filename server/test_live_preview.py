@@ -62,6 +62,15 @@ video{width:100%;max-height:78vh;display:block;background:#000}
 .state{position:absolute;left:12px;top:12px;padding:5px 10px;border-radius:8px;
   background:rgba(8,9,12,.78);font-size:12px;color:#cfd4e0}
 .state.ok{color:#2ecc8f}.state.bad{color:#f5b952}
+.audiostate{position:absolute;right:12px;top:12px;padding:5px 10px;border-radius:8px;
+  background:rgba(8,9,12,.78);font-size:12px;color:#f5b952;border:1px solid rgba(245,165,36,.35)}
+.audiostate.on{color:#2ecc8f;border-color:rgba(46,204,143,.35)}
+.veil{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);z-index:5;
+  padding:11px 22px;border-radius:999px;border:1px solid rgba(46,204,143,.7);
+  background:rgba(14,26,22,.92);color:#eafff5;font-size:14px;font-weight:600;
+  box-shadow:0 8px 28px rgba(0,0,0,.55);cursor:pointer;white-space:nowrap}
+.veil:hover{background:rgba(25,68,52,.96)}
+.veil.hidden{display:none}
 .foot{width:100%;max-width:720px;margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .hint{font-size:12px;color:#848b9c;line-height:1.7}
 .btn{height:34px;padding:0 14px;border-radius:9px;border:1px solid rgba(255,255,255,.14);
@@ -102,9 +111,11 @@ input[type=text]:focus{border-color:rgba(46,204,143,.55)}
 </div>
 <div class="stage">
   <div class="bar"><span>测试预览画面</span><span id="res">未连接</span></div>
-  <div class="screen">
+  <div class="screen" id="screen">
     <video id="v" autoplay muted playsinline controls></video>
     <div class="state" id="state">等待推流信号…</div>
+    <div class="audiostate" id="audiostate">静音 · 点击开启声音</div>
+    <button class="veil" id="veil" type="button" onclick="unmute()">点击开启主播声音</button>
   </div>
 </div>
 <div class="foot">
@@ -137,14 +148,29 @@ const v = document.getElementById('v');
 const state = document.getElementById('state');
 let hls = null, wantSound = false, retry = 0, retryTimer = null;
 const SRC = '/preview/hls/' + encodeURIComponent(SHOP_ID) + '/index.m3u8';
+const veil = document.getElementById('veil');
+const audiostate = document.getElementById('audiostate');
 
-function toggleSound(){
-  wantSound = !wantSound;
+function paintSound(){
   v.muted = !wantSound;
   if (wantSound) v.volume = 1;
-  document.getElementById('sound').textContent = wantSound ? '声音已开' : '开启声音';
+  document.getElementById('sound').textContent = wantSound ? '声音已开（点击静音）' : '开启声音';
+  audiostate.textContent = wantSound ? '声音已开' : '静音 · 点击开启声音';
+  audiostate.className = 'audiostate' + (wantSound ? ' on' : '');
+  veil.className = 'veil' + (wantSound ? ' hidden' : '');
+}
+function unmute(){
+  wantSound = true;
+  paintSound();
+  if (v.paused) v.play().catch(()=>{});
+}
+function toggleSound(){
+  wantSound = !wantSound;
+  paintSound();
   if (wantSound && v.paused) v.play().catch(()=>{});
 }
+// 浏览器要求用户手势才能播放有声媒体：点画面任意位置即解锁，不必先找到小按钮
+document.getElementById('screen').addEventListener('pointerdown', ()=>{ if (!wantSound) unmute(); });
 function setState(txt, cls){
   state.textContent = txt;
   state.className = 'state' + (cls ? ' ' + cls : '');
@@ -159,7 +185,7 @@ function play(){
   hls.on(window.Hls.Events.MANIFEST_PARSED, ()=>{
     retry = 0;
     setState('测试中 · 已连接', 'ok');
-    v.muted = !wantSound;
+    paintSound();
     v.play().catch(()=>{});
   });
   hls.on(window.Hls.Events.LEVEL_LOADED, ()=>{
@@ -185,7 +211,8 @@ const subtxt = document.getElementById('subtxt');
 const logbox = document.getElementById('log');
 const evstate = document.getElementById('evstate');
 const tip = document.getElementById('tip');
-let lastOrchTs = Date.now(), speaking = false, demoIdx = 0, evSource = null;
+let lastOrchTs = Date.now(), lastDemoEndTs = Date.now(), speaking = false, demoIdx = 0, evSource = null;
+const DEMO_COOLDOWN_MS = 8000;
 
 function tsStr(ts){
   return new Date((ts || Math.floor(Date.now()/1000)) * 1000).toTimeString().slice(0,8);
@@ -222,7 +249,10 @@ function handleEvent(d){
     } else if (d.status === 'end'){
       speaking = false;
       showSub('刚播完 · ' + tsStr(d.ts), d.text, false);
-      if (isDemo) demoIdx = (demoIdx + 1) % DEMO_LINES.length;
+      if (isDemo){
+        demoIdx = (demoIdx + 1) % DEMO_LINES.length;
+        lastDemoEndTs = Date.now();
+      }
     }
   }
 }
@@ -248,6 +278,7 @@ async function sendManual(){
   const inp = document.getElementById('msg');
   const text = inp.value.trim();
   if (!text) return;
+  if (!wantSound) unmute();
   document.getElementById('send').disabled = true;
   const okSend = await sendSpeak(text, 'preview-manual-' + Date.now());
   if (okSend) inp.value = '';
@@ -256,11 +287,18 @@ async function sendManual(){
 setInterval(()=>{
   if (!document.getElementById('auto').checked || speaking || document.hidden) return;
   if (Date.now() - lastOrchTs < 25000) return;
+  if (Date.now() - lastDemoEndTs < DEMO_COOLDOWN_MS) return;
   const rid = 'preview-demo-' + Date.now();
   sendSpeak(DEMO_LINES[demoIdx], rid).then(ok=>{
-    if (ok){ speaking = true; setTimeout(()=>{ speaking = false; }, 25000); }
+    if (ok){
+      speaking = true;
+      // 超时兜底：只有 end 事件确实没来时才解锁，避免误清正在播报的状态
+      const startedAt = lastDemoEndTs;
+      setTimeout(()=>{ if (speaking && lastDemoEndTs === startedAt) speaking = false; }, 25000);
+    }
   });
 }, 3500);
+paintSound();
 connectEvents();
 play();
 </script>

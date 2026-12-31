@@ -65,7 +65,7 @@ flowchart LR
 | `asset_id` | 素材 ID（形象 / 动作包 / 音色 / 片段共用命名空间） | `POST /v1/assets` 或 `/v1/assets/build` 时你自己指定，之后用 ID 引用 |
 | `avatar` | 5 秒空手待机视频拆帧后的形象素材 | `start` 时作为 `avatar` 传入；高清建议 `1080x1920` |
 | `action_pack` | 拿放商品动作素材 + 帧号时间轴 | `{avatar, bounds, lower_start, step}`；没有核对过的动作素材就传 `null` 空手讲解 |
-| `refaudio` | 音色名 | 公共音色如 `en-US-AriaNeural`；克隆音色为 `voice:<asset_id>`，未注册会自动降级公共音色 |
+| `refaudio` | 音色名 | 公共音色如 `en-US-AriaNeural`；克隆音色为 `voice:<asset_id>`，未注册会自动降级公共音色。若使用 `en-*` 公共音色却下发中文话术，网关会自动切 `LIVE_PREVIEW_CJK_VOICE`（默认 `zh-CN-XiaoxiaoNeural`），避免英文音色读中文整句无声；显式 `tts.ref_file` 与 `voice:*` 克隆音色不受影响 |
 | `request_id` | 每条指令的幂等键 | 你生成全局唯一 ID（如 UUID）；重复提交同一 ID 不会重复播，返回 `duplicate:true` |
 | `is_true_live` | 推流目标开关 | 不传/0 = 推测试页；1 = 推 Shopee |
 
@@ -746,7 +746,7 @@ SKU 错配拒绝：
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| **有画面但完全不说话** | `start` 不会自动播报，编排端没发 `speak`；或老 8188 页面输入框走旧 `8010/human`（`sessionid=0`），驱动不了新会话 | 调 `POST /v1/command cmd=speak`；等 `status:end` 再发下一句 |
+| **有画面但完全不说话** | ① `start` 不会自动播报，编排端没发 `speak`；② 中文话术配 `en-*` 英文公共音色，EdgeTTS 报 `NoAudioReceived` 整句无声；③ 老 8188 页面输入框走旧 `8010/human`（`sessionid=0`），驱动不了新会话；④ 测试页浏览器默认静音，未点「点击开启主播声音」 | 调 `POST /v1/command cmd=speak` 并等 `status:end`；网关已对 `en-* + 中文` 自动切中文音色（也可直接用中文/目标语种 `refaudio`）；测试页点画面任意位置解锁声音 |
 | **打开 `preview_url` 一直「等待推流信号」** | 店铺未 `start`，或当前是 `is_true_live=1` 真播模式（测试页不转码） | 先默认 `start` 验画面；真播要看 Shopee 后台 |
 | **克隆音色没声音** | `voice:<id>` 未在 8021 注册 | 网关会自动降级 `LIVE_PUBLIC_VOICE`，检查响应 `voice_fallback=true`；要真克隆就用 `kind=voice` 生成音色并确认 `result.registered=true` |
 | **所有请求 502 / 平台 HTML** | 入口端口漂移，或请求没打到网关 | 核对控制台当前映射端口，改用 `servers[0]` HTTPS 域名；看网关日志有无 `[GW]` 行 |
@@ -846,14 +846,15 @@ curl -s -X POST "$BASE/v1/shops" \
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `LIVE_GATEWAY_TOKEN` | 部署生成 | 网关与音色服务共用 token |
-| `LT_GATEWAY_BIND` | `127.0.0.1` | 编排端直连设 `0.0.0.0` 或内网 IP |
-| `LT_GATEWAY_EXTRA_PORTS` | `18020 8186` | 网关额外监听端口 |
-| `LT_GATEWAY_ALLOW_IPS` | 空 | 编排端出口 IP/CIDR 白名单 |
+| `LIVE_GATEWAY_BIND` | `127.0.0.1` | 编排端直连设 `0.0.0.0` 或内网 IP |
+| `LIVE_GATEWAY_EXTRA_PORTS` | `18020 8186` | 网关额外监听端口 |
+| `LIVE_GATEWAY_ALLOW_IPS` | 空 | 编排端出口 IP/CIDR 白名单 |
 | `LIVE_GATEWAY_TRUST_PROXY` | 未设 | 设 1 才采信 `X-Forwarded-For` |
 | `LIVE_GATEWAY_AVOID_404` | `1` | 404 映射为 400 JSON，避免平台替换成 HTML |
 | `LIVE_GATEWAY_ACCESS_LOG` | `1` | 结构化访问日志开关 |
 | `LIVE_PREVIEW_BASE` | 空（按请求入口生成） | 测试页 `preview_url` 公网基地址 |
 | `LIVE_PUBLIC_VOICE` | `en-US-AriaNeural` | 公共音色兜底名 |
+| `LIVE_PREVIEW_CJK_VOICE` | `zh-CN-XiaoxiaoNeural` | `en-*` 公共音色收到中文话术时的自动兜底音色 |
 | `LIVE_FALLBACK_PUBLIC_VOICE` | `1` | 未注册克隆音色时自动降级公共音色 |
 | `LIVE_VOICE_SERVICE` | `http://127.0.0.1:8021` | 克隆音色服务地址 |
 | `LIVE_ASSET_MAX_MB` / `LIVE_ASSET_MAX_DISK_MB` | `6144` / `4096` | 单套素材运行时内存 / 落盘预算（MB） |

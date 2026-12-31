@@ -118,6 +118,47 @@ class PreviewScriptTest(unittest.IsolatedAsyncioTestCase):
         for secret in ("callback_url", "payload", "run_id"):
             self.assertNotIn(secret, ev)
 
+    async def test_preview_speak_cjk_auto_switches_voice(self):
+        await self._start(False)
+        r = await self.client.post("/preview/speak/shop_a",
+                                   json={"text": "欢迎来到直播间，今天带来充电宝。",
+                                         "request_id": "preview-cjk-1"})
+        self.assertEqual(r.status, 200)
+        human_calls = [c for c in self.calls if str(c[1]).endswith("/human")]
+        self.assertEqual(len(human_calls), 1)
+        self.assertEqual(human_calls[0][2]["tts"]["ref_file"], gw_mod.PREVIEW_CJK_VOICE)
+
+    async def test_command_cjk_speak_auto_switches_voice(self):
+        await self._start(False)
+        r = await self.client.post("/v1/command",
+                                   json={"shop_id": "shop_a", "cmd": "speak",
+                                         "text": "这款商品正在直播间展示。",
+                                         "request_id": "cmd-cjk-1"},
+                                   headers={"X-Gateway-Token": "test-token"})
+        self.assertEqual(r.status, 200)
+        human_calls = [c for c in self.calls if str(c[1]).endswith("/human")]
+        self.assertEqual(len(human_calls), 1)
+        self.assertEqual(human_calls[0][2]["tts"]["ref_file"], gw_mod.PREVIEW_CJK_VOICE)
+
+    async def test_explicit_tts_voice_not_overridden(self):
+        await self._start(False)
+        r = await self.client.post("/v1/command",
+                                   json={"shop_id": "shop_a", "cmd": "speak",
+                                         "text": "欢迎来到直播间。",
+                                         "tts": {"ref_file": "zh-CN-YunxiNeural"},
+                                         "request_id": "cmd-cjk-2"},
+                                   headers={"X-Gateway-Token": "test-token"})
+        self.assertEqual(r.status, 200)
+        human_calls = [c for c in self.calls if str(c[1]).endswith("/human")]
+        self.assertEqual(human_calls[0][2]["tts"]["ref_file"], "zh-CN-YunxiNeural")
+
+    async def test_page_has_sound_unlock_and_demo_cooldown(self):
+        r = await self.client.get("/preview/shop_a")
+        html_text = await r.text()
+        for kw in ("点击开启主播声音", "unmute()", "audiostate", "DEMO_COOLDOWN_MS",
+                   "pointerdown", "paintSound()"):
+            self.assertIn(kw, html_text)
+
 
 if __name__ == "__main__":
     unittest.main()
