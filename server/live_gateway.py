@@ -50,6 +50,9 @@ from utils.logger import logger
 SHOP_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
 REQ_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
 ASSET_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,60}")
+# 英文 EdgeTTS 音色读中文会返回 NoAudioReceived（完全无声），测试页下发 CJK 文本时自动切公共中文音色
+CJK_RE = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+PREVIEW_CJK_VOICE = os.environ.get("LIVE_PREVIEW_CJK_VOICE", "zh-CN-XiaoxiaoNeural")
 MAX_BODY = 32 * 1024 * 1024
 
 TOKEN = os.environ.get("LIVE_GATEWAY_TOKEN", "")
@@ -667,11 +670,34 @@ class Gateway:
             return err(f"stream_config rejected: {res}", 400)
         return None
 
+    def _cjk_voice_fallback(self, sid: str, text: str,
+                            tts_opts: dict | None = None) -> dict | None:
+        """公共英文音色读中文会 NoAudioReceived（整句无声），自动切公共中文音色。
+
+        仅作用于 en-* 公共 EdgeTTS 音色且上层未显式指定 ref_file 的场景；
+        voice:* 克隆音色与编排端显式 tts 参数一律不覆盖。
+        """
+        if not CJK_RE.search(text):
+            return tts_opts
+        if tts_opts and tts_opts.get("ref_file"):
+            return tts_opts
+        st = self.shops.get(sid)
+        voice = (st.refaudio if st else "") or ""
+        if not voice.startswith("en-"):
+            return tts_opts
+        opts = dict(tts_opts or {})
+        opts["ref_file"] = PREVIEW_CJK_VOICE
+        return opts
+
     async def _speak_internal(self, sid: str, text: str, rid: str,
-                              run_id: str = "", sku: str = ""):
+                              run_id: str = "", sku: str = "",
+                              tts_opts: dict | None = None):
         """向 8010 下发一次 speak；编排端 /v1/command 与测试页共用。"""
         payload = {"sessionid": sid, "text": text, "type": "echo",
                    "request_id": rid, "interrupt": False}
+        tts_opts = self._cjk_voice_fallback(sid, text, tts_opts)
+        if tts_opts:
+            payload["tts"] = tts_opts
         code, res = await self._internal("POST", f"{INTERNAL_BASE}/human", payload)
         if code != 200 or res.get("code") != 0:
             return err(f"speak failed: {res}", 502)
@@ -710,7 +736,8 @@ class Gateway:
                     payload = {"sessionid": sid, "text": text, "type": "echo",
                                "request_id": rid, "interrupt": bool(body.get("interrupt", False))}
                     if isinstance(body.get("tts"), dict):
-                        payload["tts"] = body["tts"]
+                        payload["tts"] = self._cjk_voice_fallback(
+                            sid, text, body["tts"]) or {}
                     code, res = await self._internal("POST", f"{INTERNAL_BASE}/human", payload)
                     if code != 200 or res.get("code") != 0:
                         return err(f"speak failed: {res}", 502)
