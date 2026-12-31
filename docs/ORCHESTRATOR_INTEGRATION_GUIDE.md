@@ -352,7 +352,7 @@ curl -s -X POST "$BASE/v1/shops" \
 
 ### 阶段 5：循环推内容（核心运行逻辑）
 
-这是编排端主循环的推荐写法：**动作 + 话术并行下发，等两个回执齐备再推进下一句**。
+这是编排端主循环的推荐写法：**先用新 SKU 的 `speak` 确立 `current_sku`，再让 `action=lift` 与讲解话术并行下发，等两个回执齐备后再 `lower` 并切下一个 SKU**。
 
 ```mermaid
 sequenceDiagram
@@ -360,37 +360,57 @@ sequenceDiagram
     participant G as 执行端网关
     participant E as 8010 引擎
 
-    O->>G: POST /v1/command action=lift, sku_id=SKU-PB01, rid=a1
-    O->>G: POST /v1/command speak, sku_id=SKU-PB01, rid=s1
-    G->>E: 下发动作 + 话术
-    E-->>G: status: start / end (s1)
+    O->>G: POST /v1/command speak, sku_id=SKU-PB01, rid=i1（介绍本SKU，确立current_sku）
+    G-->>O: status: end (i1)
+    O->>G: action=lift, sku_id=SKU-PB01, rid=a1
+    O->>G: speak, sku_id=SKU-PB01, rid=s1（讲解，lift 后保持 hold 展示）
+    G->>E: 动作先入队，随后话术
     E-->>G: action: action_done (a1)
+    E-->>G: status: start / end (s1)
     G-->>O: SSE / Webhook 两个回执
-    Note over O: 双确认齐备 → 发下一句
+    Note over O: 双确认齐备 → lower 回空手，再切下一个 SKU
     O->>G: action=lower, sku_id=SKU-PB01, rid=a2
+    G-->>O: action: action_done (a2)
     O->>G: speak 下一个 SKU ...
 ```
 
-具体请求：
+具体请求（顺序不能颠倒）：
 
-1) 拿起商品（与当前讲解 SKU 强绑定）：
+0) 先用本 SKU 的 `speak` 确立 `current_sku`（这一步也承接口播介绍）：
+
+```json
+{"shop_id":"shop_a","cmd":"speak","sku_id":"SKU-PB01","request_id":"shop_a-r1-i1",
+ "text":"First up is our 20,000 milliamp hour fast charging power bank."}
+```
+等 `status:end` 后再发动作。
+
+1) 拿起商品（与当前讲解 SKU 强绑定；`lift` 会推进到 hold 帧并保持，即「展示产品」）：
 
 ```json
 {"shop_id":"shop_a","cmd":"action","action":"lift","sku_id":"SKU-PB01","request_id":"shop_a-r1-a1"}
 ```
 
-2) 同时播报该 SKU 话术：
+2) 稍后（约 0.3 秒）并行下发该 SKU 讲解话术，主播举着产品讲解：
 
 ```json
 {"shop_id":"shop_a","cmd":"speak","sku_id":"SKU-PB01","request_id":"shop_a-r1-s1",
  "text":"This 20,000 milliamp hour power bank delivers 22.5 watt fast charging and fits in your bag."}
 ```
 
-- **换 SKU 前必须先 `action=lower` 回到空手待机**，再 `speak` 新 SKU、再 `action=lift`。
+3) 等 `action_done(a1)` 与 `status:end(s1)` 齐备后放回：
+
+```json
+{"shop_id":"shop_a","cmd":"action","action":"lower","sku_id":"SKU-PB01","request_id":"shop_a-r1-a2"}
+```
+
+- **换 SKU 顺序固定为**：`lower` 回空手 → 新 SKU 的 `speak`（确立 `current_sku`）→ 同 SKU 的 `lift` + 讲解话术 → `lower`。若跳过 `speak` 直接用新 SKU 发 `action`，会因 `current_sku` 仍是旧值而返回 `409`。
 - 若 `action.sku_id` 与店铺当前 `current_sku` 不一致，接口返回 `409` 且发 `action_error(reason=sku_mismatch)`，防止手持实物与讲解商品不一致。
+- **「拿起 / 展示 / 放下」是数字人动作帧状态机，不是三段视频**：只有 `lift` / `lower` 两个指令，lift 完成后自动停在 hold 展示位直到 lower；当前已验证的动作包 `wav2lip_host_action33_20261215` 需配套 `wav2lip_host_calm2_20261215`（544×960），与 1080p 高清形象尺寸不兼容，高清形象请传 `action_pack: null` 空手讲解。
+- **商品展示成片 `play_clip` 与 `speak` 不能同时推**：下发 `play_clip` 会先 `interrupt_talk` 打断当前口播；且默认 `LIVE_CLIP_PLAYBACK_MODE=record` 只记录/回传事件、不切换直播画面。要按「先播展示视频、播完再讲解」串行编排，并以 `clip_playback_done` 作为下一条 `speak` 的触发条件。
 - 同一个 `request_id` 重复提交不会重复播，返回 `{"duplicate":true}`；网络超时重试可放心用同一 ID。
 - 需要立刻闭嘴时发 `{"shop_id":"shop_a","cmd":"interrupt","request_id":"shop_a-r1-i1"}`。
 - **Shopee 禁止纯预录循环**：话术节奏应由评论问答、库存变化、真实互动事件驱动，不要写死无限重复同一段录音。
+- **完整可运行示例**：`python tools/simulate_live_run.py --base <基地址> --shop shop_a --with-action-pack`（测试模式，不推 Shopee），按上述顺序演练开场白 + 2 个 SKU 的拿放讲解 + 收尾，并逐条打印 SSE 回执与耗时。
 
 ### 阶段 6（可选）：插播商品展示片段 clip
 
@@ -482,6 +502,8 @@ curl -s "$BASE/v1/clip-playbacks/shop_a-r5-c1" -H "X-Gateway-Token: $TOKEN"
 | `is_true_live` | int \| bool | 否 | 默认 0 推测试页；`1` / `true` / `"1"` 推 Shopee |
 | `stream_config` | object | 条件 | 仅 `is_true_live=1` 时必填且校验；测试模式即使传入也忽略 |
 | `push_url` | string | 否 | 默认 `http://127.0.0.1:8890/live/{shop_id}/whip`，一般不用下发 |
+
+> `start` 会先停掉 8010 上该 `shop_id` 的残留会话再按本次参数重建，因此重新 `start` 时 `avatar` / `action_pack` / `refaudio` 一定会生效，不会出现旧会话 `already_running` 导致参数被静默忽略。
 
 **`action_pack` 字段**
 
@@ -651,7 +673,7 @@ SSE 长连接，可选 `?shop_id=shop_a` 过滤；也支持 Webhook（见第 7 �
 两种消费方式（建议同时做，SSE 兜底）：
 
 1. **Webhook**：`start` 时给 `callback_url`（默认仅 https，同机联调可设 `LIVE_ALLOW_HTTP_CALLBACK=1`）和 `callback_token`；执行端 POST 事件，带请求头 `X-Orchestrator-Token: <callback_token>`，编排端校验后按 `request_id` 幂等处理。
-2. **SSE**：`GET /v1/events?shop_id=shop_a`，事件以 `data: {...}` 行推送，首条为 `event: ready`。
+2. **SSE**：`GET /v1/events?shop_id=shop_a`，事件以 `data: {...}` 行推送，首条为 `event: ready`。事件对**所有订阅连接广播**（编排端多实例、测试页同时监听互不抢事件），断线重连会补发最近 5 秒事件。
 
 公共字段：`event`（`status` / `action` / `heartbeat`）、`shop_id`、`run_id`、`ts`（Unix 秒）、`payload`（引擎原始事件）；`status` / `action` 事件另带 `request_id`、`sku_id`。
 
