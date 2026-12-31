@@ -1900,7 +1900,8 @@
               "text": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 1000
+                "maxLength": 1000,
+                "description": "话术文本，UTF-8。支持多语种混合（如中文开场白+泰文商品名）：执行端按 Unicode 脚本分段、各段用对应公共音色合成后拼成一条音频，编排端无需拆句或传 tts，status:start/end 各一条；音色由 LIVE_TTS_VOICE_CJK/THAI/LATIN 配置"
               },
               "sku_id": {
                 "type": "string",
@@ -2106,7 +2107,7 @@
       },
       "PlayClipCommand": {
         "type": "object",
-        "description": "播放商品展示片段；request_id 幂等且可用于查询 GET /v1/clip-playbacks/{request_id}",
+        "description": "插播商品展示成片（非「拿起/放下」动作）；先 interrupt_talk 打断当前口播，播完发 clip_playback_done。request_id 幂等且可用于查询 GET /v1/clip-playbacks/{request_id}。默认 LIVE_CLIP_PLAYBACK_MODE=record 只记录/回传事件、不切换真实推流源，测试页会据 clip_playback_started 叠加预览该资产；部署方设 switch 才会切 8030 relay 推流源（未压测）。「拿起/放下」是 cmd=action lift/lower 的动作帧状态机，需动作形象+动作包，高清形象店会返回 no verified product action configured",
         "required": [
           "shop_id",
           "request_id",

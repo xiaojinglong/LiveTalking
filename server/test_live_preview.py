@@ -75,6 +75,12 @@ video{width:100%;max-height:78vh;display:block;background:#000}
   box-shadow:0 8px 28px rgba(0,0,0,.55);cursor:pointer;white-space:nowrap}
 .veil:hover{background:rgba(25,68,52,.96)}
 .veil.hidden{display:none}
+/* 编排端 play_clip 的商品展示片段：测试页叠加可视化（不切换真实推流源） */
+.clipv{position:absolute;inset:0;z-index:4;display:none;width:100%;height:100%;
+  max-height:none;object-fit:contain;background:#000}
+.clipbadge{position:absolute;left:12px;bottom:14px;z-index:6;display:none;
+  padding:5px 10px;border-radius:8px;background:rgba(24,20,48,.86);
+  border:1px solid rgba(139,131,255,.5);color:#c9c4ff;font-size:11.5px;font-weight:600}
 .foot{width:100%;max-width:720px;margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .hint{font-size:12px;color:#848b9c;line-height:1.7}
 .btn{height:34px;padding:0 14px;border-radius:9px;border:1px solid rgba(255,255,255,.14);
@@ -106,6 +112,8 @@ code{background:#191b22;border:1px solid rgba(255,255,255,.08);border-radius:5px
   <div class="bar"><span>测试预览画面 · <b id="lat">延迟 --</b></span><span id="res">未连接</span></div>
   <div class="screen" id="screen">
     <video id="v" autoplay muted playsinline controls></video>
+    <video id="clipv" class="clipv" muted playsinline></video>
+    <div class="clipbadge" id="clipbadge">编排端展示片段 · 测试页叠加预览（真实推流未切源）</div>
     <div class="state" id="state">等待推流信号…</div>
     <div class="audiostate" id="audiostate">静音 · 点击开启声音</div>
     <button class="veil" id="veil" type="button" onclick="unmute()">点击开启主播声音</button>
@@ -217,7 +225,28 @@ const subtag = document.getElementById('subtag');
 const subtxt = document.getElementById('subtxt');
 const logbox = document.getElementById('log');
 const evstate = document.getElementById('evstate');
-let evSource = null;
+const clipv = document.getElementById('clipv');
+const clipbadge = document.getElementById('clipbadge');
+let evSource = null, clipTimer = null;
+
+/* 商品展示片段只在测试页叠加播放：编排端 cmd=play_clip 的默认 record 模式
+   只记录事件、不切真实推流源，这里把同一份 clip 资产可视化，便于验收画面 */
+function hideClip(){
+  clearTimeout(clipTimer);
+  try { clipv.pause(); } catch(e){}
+  clipv.style.display = 'none';
+  clipbadge.style.display = 'none';
+}
+function showClip(assetId, duration){
+  if (!assetId) return;
+  clearTimeout(clipTimer);
+  clipv.src = '/v1/clip-assets/' + encodeURIComponent(assetId) + '/video';
+  clipv.style.display = 'block';
+  clipbadge.style.display = 'block';
+  try { clipv.currentTime = 0; clipv.play().catch(()=>{}); } catch(e){}
+  clipTimer = setTimeout(hideClip, Math.max(600, ((duration || 5) + 0.3) * 1000));
+}
+clipv.addEventListener('ended', hideClip);
 
 function tsStr(ts){
   return new Date((ts || Math.floor(Date.now()/1000)) * 1000).toTimeString().slice(0,8);
@@ -248,6 +277,14 @@ function handleEvent(d){
       addLine(d.text, true);
     } else if (d.status === 'end'){
       showSub('刚播完 · ' + tsStr(d.ts), d.text, false);
+    }
+  }
+  if (d.event === 'clip_playback'){
+    if (d.status === 'clip_playback_started'){
+      showClip(d.asset_id, d.duration);
+      addLine('[展示片段] ' + (d.asset_id || '') + ' · ' + (d.duration || 0) + 's', true);
+    } else if (d.status === 'clip_playback_done' || d.status === 'clip_playback_failed'){
+      hideClip();
     }
   }
 }

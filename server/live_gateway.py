@@ -873,19 +873,22 @@ class Gateway:
             self.clip_tasks.add(task)
             task.add_done_callback(self.clip_tasks.discard)
         else:
-            task = asyncio.create_task(self._finish_playback_after(rid, duration, run_id, st.callback_url))
+            task = asyncio.create_task(self._finish_playback_after(
+                sid, asset["asset_id"], rid, duration, run_id, st.callback_url))
             self.clip_tasks.add(task)
             task.add_done_callback(self.clip_tasks.discard)
         out = dict(rec)
         out.update({"accepted": True, "request_id": rid})
         return self._reply_job(out, 202)
 
-    async def _finish_playback_after(self, rid: str, duration: float, run_id: str, callback_url: str):
+    async def _finish_playback_after(self, sid: str, asset_id: str, rid: str,
+                                     duration: float, run_id: str, callback_url: str):
         await asyncio.sleep(duration)
         await self.clips.playback_finish(rid, "done")
         await self._emit({
             "event": "clip_playback", "status": "clip_playback_done",
-            "request_id": rid, "callback_url": callback_url,
+            "shop_id": sid, "asset_id": asset_id, "request_id": rid,
+            "run_id": run_id, "callback_url": callback_url,
         })
 
     async def _play_clip_switch(self, sid: str, st, asset: dict,
@@ -1411,7 +1414,9 @@ def create_app():
         await resp.prepare(request)
         queue = gw.subscribe_events(sid, maxsize=200)
         allow = {"event", "shop_id", "status", "text", "request_id", "sku_id", "ts",
-                 "speaking", "relay_up", "is_true_live", "reason"}
+                 "speaking", "relay_up", "is_true_live", "reason",
+                 # 商品展示片段：测试页据此叠加播放编排端下发的 clip（只读，不含凭据）
+                 "asset_id", "duration", "mode"}
         try:
             await resp.write(b"event: ready\ndata: {}\n\n")
             while True:

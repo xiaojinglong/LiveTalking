@@ -408,7 +408,8 @@ sequenceDiagram
 - **换 SKU 顺序固定为**：`lower` 回空手 → 新 SKU 的 `speak`（确立 `current_sku`）→ 同 SKU 的 `lift` + 讲解话术 → `lower`。若跳过 `speak` 直接用新 SKU 发 `action`，会因 `current_sku` 仍是旧值而返回 `409`。
 - 若 `action.sku_id` 与店铺当前 `current_sku` 不一致，接口返回 `409` 且发 `action_error(reason=sku_mismatch)`，防止手持实物与讲解商品不一致。
 - **「拿起 / 展示 / 放下」是数字人动作帧状态机，不是三段视频**：只有 `lift` / `lower` 两个指令，lift 完成后自动停在 hold 展示位直到 lower；当前已验证的动作包 `wav2lip_host_action33_20261215` 需配套 `wav2lip_host_calm2_20261215`（544×960），与 1080p 高清形象尺寸不兼容，高清形象请传 `action_pack: null` 空手讲解。
-- **商品展示成片 `play_clip` 与 `speak` 不能同时推**：下发 `play_clip` 会先 `interrupt_talk` 打断当前口播；且默认 `LIVE_CLIP_PLAYBACK_MODE=record` 只记录/回传事件、不切换直播画面。要按「先播展示视频、播完再讲解」串行编排，并以 `clip_playback_done` 作为下一条 `speak` 的触发条件。
+- **商品展示成片 `play_clip` 与 `speak` 不能同时推**：下发 `play_clip` 会先 `interrupt_talk` 打断当前口播；且默认 `LIVE_CLIP_PLAYBACK_MODE=record` 只记录/回传事件、不切换真实推流源（测试页会叠加预览该片段，见阶段 6）。要按「先播展示视频、播完再讲解」串行编排，并以 `clip_playback_done` 作为下一条 `speak` 的触发条件。
+- **多语种混合话术直接发即可**：一条 `cmd=speak` 里同时含中文与泰文（Shopee 泰国站常见「中文开场白 + 泰文商品名」）时，执行端按 Unicode 脚本分段、各段用对应公共音色合成再拼成一条音频，编排端无需拆句、无需传 `tts`，`status:start`/`status:end` 仍各一条。详见第 9 节音色与环境变量表，以及 Runbook §7.3 实测基线。
 - 同一个 `request_id` 重复提交不会重复播，返回 `{"duplicate":true}`；网络超时重试可放心用同一 ID。
 - 需要立刻闭嘴时发 `{"shop_id":"shop_a","cmd":"interrupt","request_id":"shop_a-r1-i1"}`。
 - **Shopee 禁止纯预录循环**：话术节奏应由评论问答、库存变化、真实互动事件驱动，不要写死无限重复同一段录音。
@@ -444,7 +445,9 @@ curl -s -X POST "$BASE/v1/command" \
 curl -s "$BASE/v1/clip-playbacks/shop_a-r5-c1" -H "X-Gateway-Token: $TOKEN"
 ```
 
-默认 `LIVE_CLIP_PLAYBACK_MODE=record`：打断当前口播 + 记录/回传播放事件与状态；要真实切换直播画面需部署方设为 `switch`（尚未压测，不建议生产直接开）。
+默认 `LIVE_CLIP_PLAYBACK_MODE=record`：打断当前口播 + 记录/回传播放事件与状态，**不切换真实推流源**；要真实切换直播画面需部署方设为 `switch`（切的是 8030 relay 的推流源，尚未压测，不建议生产直接开）。
+
+**测试页的叠加预览（2026-12-31 新增）**：测试页 `/preview/{shop_id}` 订阅 `/preview/events/{shop_id}`，收到 `clip_playback_started`（含 `asset_id`、`duration`、`mode`）后会把该 clip 资产叠加在预览画面上播放，角标标注「编排端展示片段 · 测试页叠加预览（真实推流未切源）」，`clip_playback_done` 或播放结束自动收起。这是**只读可视化**，不产生话术、不改变 8010/relay 的推流；别据此判断真播已切源。事件白名单只放行 `asset_id`/`duration`/`mode`，`callback_url`、凭据等内部字段一律不转发。
 
 ### 阶段 7：事件消费、巡检与停播
 
@@ -778,6 +781,8 @@ SKU 错配拒绝：
 | **有画面但完全不说话** | ① `start` 不会自动播报，编排端没发 `speak`；② 中文话术配 `en-*` 英文公共音色，EdgeTTS 报 `NoAudioReceived` 整句无声；③ 老 8188 页面输入框走旧 `8010/human`（`sessionid=0`），驱动不了新会话；④ 测试页浏览器默认静音，未点「点击开启主播声音」 | 调 `POST /v1/command cmd=speak` 并等 `status:end`；网关已对 `en-* + 中文` 自动切中文音色（也可直接用中文/目标语种 `refaudio`）；测试页点画面任意位置解锁声音 |
 | **打开 `preview_url` 一直「等待推流信号」** | 店铺未 `start`，或当前是 `is_true_live=1` 真播模式（测试页不转码） | 先默认 `start` 验画面；真播要看 Shopee 后台 |
 | **编排端在推 A 店，但 A 店测试页没声音/画面不动，8010 的 `notify` 却正常** | 测试页 FLV 是**全局单路广播**，由 8188 的 `LIVE_PROXY_RTSP` 决定拉哪一路源；网关 `/preview/flv/{shop_id}` 不按店区分，若还指向 B 店，所有页面看到的都是 B 店画面 | 把 `LIVE_PROXY_RTSP` 改成 `rtsp://127.0.0.1:8556/live/A店` 并 `supervisorctl restart lt-test-proxy`；话术字幕走 `/preview/events/{shop_id}`（按店区分），所以「字幕有、声音画面没有」是典型症状；`play_clip` 默认 `record` 不切画面 |
+| **中泰混合话术只能读中文，泰文不说话** | 网关 `_cjk_voice_fallback` 检测到 CJK 就把整段 `tts.ref_file` 钉成 `zh-CN-XiaoxiaoNeural`；中文音色读泰文字符会静默跳过（纯泰文用中文/英文音色则整句 `NoAudioReceived`） | 已修复：TTS 层按 Unicode 脚本分段，CJK 段用中文音色、泰文段用 `th-TH-PremwadeeNeural`，拼成一条 PCM 播放；编排端无需改参数。日志出现 `multilang seg script=...` 即为生效；音色可由 `LIVE_TTS_VOICE_CJK/THAI/LATIN` 覆盖、`LIVE_TTS_MULTILANG=0` 关闭 |
+| **推了 `play_clip` 却没看到展示视频 / 没看到拿起放下** | ① `play_clip` 是插播**展示成片**，不是「拿起/放下」动作；② 默认 `record` 不切真实推流源；③ 「拿起/放下」是 `cmd=action lift/lower` 动作状态机，需动作形象 + 动作包，高清形象店实测返回 `no verified product action configured` | 测试页现在会把 `clip_playback_started` 的 clip 资产**叠加预览**（角标标注"真实推流未切源"）；要真播切源设 `LIVE_CLIP_PLAYBACK_MODE=switch`（未压测）；要做拿起放下动作需换成 `wav2lip_host_calm2_20261215` + `wav2lip_host_action33_20261215` 动作包的店，高清形象请保持 `action_pack:null` 空手讲解 |
 | **克隆音色没声音** | `voice:<id>` 未在 8021 注册 | 网关会自动降级 `LIVE_PUBLIC_VOICE`，检查响应 `voice_fallback=true`；要真克隆就用 `kind=voice` 生成音色并确认 `result.registered=true` |
 | **所有请求 502 / 平台 HTML** | 入口端口漂移，或请求没打到网关 | 核对控制台当前映射端口，改用 `servers[0]` HTTPS 域名；看网关日志有无 `[GW]` 行 |
 | **start 超时** | 8010 首次加载 1080p 形象较慢 | 网关上游超时已放宽至 120s，客户端超时也要 ≥120s |
@@ -891,7 +896,11 @@ curl -s -X POST "$BASE/v1/shops" \
 | `LIVE_PREVIEW_FLV_URL` / `LIVE_PREVIEW_FLV_STATUS_URL` | `http://127.0.0.1:8188/flv/live/stream` / `.../flv/status` | 测试页低延迟 FLV 与延迟指标上游 |
 | `HLS_BRIDGE_SHOPS` | 空 | hls_bridge 转码店铺列表（生成 `/live/view_{shop_id}`，仅 HLS 中转/旧消费者需要）；默认关闭，避免多余一路 4000k 转码抢 CPU |
 | `LIVE_PUBLIC_VOICE` | `en-US-AriaNeural` | 公共音色兜底名 |
-| `LIVE_PREVIEW_CJK_VOICE` | `zh-CN-XiaoxiaoNeural` | `en-*` 公共音色收到中文话术时的自动兜底音色 |
+| `LIVE_PREVIEW_CJK_VOICE` | `zh-CN-XiaoxiaoNeural` | `en-*` 公共音色收到中文话术时的自动兜底音色（网关层） |
+| `LIVE_TTS_MULTILANG` | `1` | 混合脚本话术按语种分段合成；设 `0` 关闭（TTS 层，8010 进程环境变量） |
+| `LIVE_TTS_VOICE_THAI` | `th-TH-PremwadeeNeural` | 泰文段的公共音色 |
+| `LIVE_TTS_VOICE_CJK` | `zh-CN-XiaoxiaoNeural` | CJK 段的回退音色（编排端显式 `zh/ja/ko-*` 优先） |
+| `LIVE_TTS_VOICE_LATIN` | `en-US-AriaNeural` | 拉丁/其它段的回退音色 |
 | `LIVE_FALLBACK_PUBLIC_VOICE` | `1` | 未注册克隆音色时自动降级公共音色 |
 | `LIVE_VOICE_SERVICE` | `http://127.0.0.1:8021` | 克隆音色服务地址 |
 | `LIVE_ASSET_MAX_MB` / `LIVE_ASSET_MAX_DISK_MB` | `6144` / `4096` | 单套素材运行时内存 / 落盘预算（MB） |
@@ -902,7 +911,7 @@ curl -s -X POST "$BASE/v1/shops" \
 | `HLS_BRIDGE_VIDEO_BITRATE` | `4000k` | 预览 HLS 转码码率 |
 | `LIVE_CLIP_DIR` | `./data/cache/clips` | clip 资产/任务/播放状态持久化目录 |
 | `LIVE_CLIP_MAX_BYTES` | `536870912` | 单个 clip 视频大小上限（字节） |
-| `LIVE_CLIP_PLAYBACK_MODE` | `record` | `record` 仅记录事件；`switch` 真实切换推流源（未压测） |
+| `LIVE_CLIP_PLAYBACK_MODE` | `record` | `record` 仅记录事件（测试页会叠加预览 clip，见阶段 6）；`switch` 真实切换 8030 relay 推流源（未压测） |
 | `LIVE_CLIP_QC_STRICT` | `0` | 设 1 时亮度跳变直接判质检失败 |
 | `LIVE_ALLOW_HTTP_CALLBACK` | 未设 | 同机联调设 1 允许 http Webhook |
 | `LIVE_PROXY_PORT` | `8186` | 老版单店演示页端口（云端 8188 设为 8188） |

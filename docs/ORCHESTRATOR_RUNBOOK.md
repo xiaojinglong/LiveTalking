@@ -327,7 +327,34 @@ supervisorctl reread && supervisorctl update && supervisorctl restart lt-test-pr
 
 - 这是当初为降 CPU 砍掉多路转码后的**单路折中**：任意时刻只有 1 个店的画面/声音能被测试页看到。
 - 要 2–3 店同时各自可预览，必须按店各起 1 路 ffmpeg 转码并让网关按 `shop_id` 路由（1080×1920 ≈3.4 核/路），CPU 成本明显上升；生产真播走各自 `stream_config` 推 Shopee，不依赖这条测试页链路。
-- `play_clip` 默认 `record` 模式只记录事件、不切画面，所以"展示视频"也不会出现在测试页上，别据此判断推送失败。
+- `play_clip` 默认 `LIVE_CLIP_PLAYBACK_MODE=record` 模式只记录事件、**不切换真实推流源**。测试页为了便于验收，会在收到 `clip_playback_started` 时把同一份 clip 资产**叠加**在预览画面上播放（角标写明"测试页叠加预览（真实推流未切源）"），播完自动收起。也就是说：编排端推了 `play_clip`，测试页能看到展示片段，但真实直播间/推流源仍是数字人画面；要真实切源需部署方设 `switch`（见接入指南，尚未压测）。别把"测试页有叠加画面"误判成"真播已切源"。
+
+### 7.2 两套"商品展示"机制别混用（2026-12-31 实测）
+
+| 编排端指令 | 实际效果 | 当前 `961649735` 是否可用 |
+| --- | --- | --- |
+| `cmd=play_clip`（`clip_asset_id` / `clip_id`） | 插播一段**预先录好的商品展示成片**；先 `interrupt_talk` 打断当前口播，播完发 `clip_playback_done`。`record` 只回事件 + 测试页叠加预览，`switch` 才切推流源 | ✅ 可用：`display_a31f2c92-...` 已登记（5.084s / 720×1280 拖鞋展示成片），编排端本轮推的 `de8b253c-...` 播放状态 `done`、`mode=record` |
+| `cmd=action` + `action=lift/lower` | 数字人**动作帧状态机**（拿起→展示→放下），不是视频；需要动作形象 + 核对过的动作包 | ❌ 实测返回 `action failed: {'code': -1, 'msg': 'no verified product action configured'}`——该店用的是高清形象 `avatar_49a80ab2-...`，按约束高清形象必须 `action_pack:null`，不支持动作 |
+
+因此"没看到商品拿起放下的视频"的正确解读：本轮编排端推的是 `play_clip`（展示成片插播），不是 `action`；而 `record` 模式下真实推流源没切，所以此前测试页只显示数字人画面。现在测试页会叠加播放该片段（角标标注），能看到商品展示；**"拿起/放下"动作需要换成动作形象店（如 `wav2lip_host_calm2_20261215` + 动作包）才能用**。
+
+### 7.3 多语种混合话术（中文 + 泰文，Shopee 泰国站）
+
+编排端可直接在同一条 `cmd=speak` 里下发混合脚本文本，例如本轮那条：
+
+```
+咱们马上开启今天的精彩直播！接下来为大家介绍รองเท้าบ้าน คาพิบาลา ที่บ้าน รองเท้าแตะ ผ่อนคลายและมีความสุข。
+```
+
+执行端按 Unicode 脚本自动切段、各段用对应公共音色合成后拼成**一条**音频播放，编排端无需改任何参数、仍是单次 `status:start`/`status:end` 双确认：
+
+| 脚本 | 音色 | 环境变量 |
+| --- | --- | --- |
+| 中日韩 | `zh-CN-XiaoxiaoNeural`（或编排端显式 `zh/ja/ko-*` 音色） | `LIVE_TTS_VOICE_CJK` |
+| 泰文 | `th-TH-PremwadeeNeural` | `LIVE_TTS_VOICE_THAI` |
+| 拉丁/其它 | 店铺音色，否则 `en-US-AriaNeural` | `LIVE_TTS_VOICE_LATIN` |
+
+实测（2026-12-31）：中文段 `zh-CN-XiaoxiaoNeural` 4.80s + 泰文段 `th-TH-PremwadeeNeural` 4.22s，合成 7.26s，`start`/`end` 各一条；纯泰文话术同样正确出声（4.22s）。修复前中文音色读泰文会静默跳过泰文字符，症状正是"只能读中文，泰文不说话了"。用 `LIVE_TTS_MULTILANG=0` 可整体关闭分段（不推荐）。
 
 ---
 
