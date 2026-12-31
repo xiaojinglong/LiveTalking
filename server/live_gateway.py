@@ -79,6 +79,10 @@ CLIP_PLAYBACK_MAX_SEC = float(os.environ.get("LIVE_CLIP_PLAYBACK_MAX_SEC", "180"
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 PREVIEW_BASE = os.environ.get("LIVE_PREVIEW_BASE", "").strip().rstrip("/")
 DEFAULT_PREVIEW_SHOP = os.environ.get("LIVE_PREVIEW_DEFAULT_SHOP", "shop_a")
+# 引擎 TTS 失败时按设计不产出 status:start/end，网关必须给出明确终态，
+# 避免编排端话术任务停在 CLAIMED 直到租约到期变成 UNKNOWN。
+SPEAK_START_TIMEOUT = float(os.environ.get("LIVE_SPEAK_START_TIMEOUT", "25"))
+SPEAK_END_TIMEOUT = float(os.environ.get("LIVE_SPEAK_END_TIMEOUT", "90"))
 
 
 def ok(data=None):
@@ -142,6 +146,17 @@ class ShopState:
         return True
 
 
+@dataclass
+class InflightSpeak:
+    shop_id: str
+    request_id: str
+    run_id: str
+    sku_id: str = ""
+    text_len: int = 0
+    started: bool = False
+    timer: asyncio.TimerHandle | None = None
+
+
 class Gateway:
     def __init__(self):
         self.shops: dict[str, ShopState] = {}
@@ -151,6 +166,7 @@ class Gateway:
         self.builder = None
         self.clips = None
         self.clip_tasks: set[asyncio.Task] = set()
+        self.inflight: dict[tuple[str, str], InflightSpeak] = {}
 
     async def startup(self, app):
         if not TOKEN:
@@ -164,6 +180,10 @@ class Gateway:
         await self.clips.start()
 
     async def cleanup(self, app):
+        for rec in list(self.inflight.values()):
+            if rec.timer:
+                rec.timer.cancel()
+        self.inflight.clear()
         for t in self.watchers.values():
             t.cancel()
         for t in list(self.clip_tasks):
@@ -268,6 +288,84 @@ class Gateway:
         except Exception as exc:
             logger.warning("callback failed shop=%s: %s", event.get("shop_id"), exc)
 
+    # ── speak 在途追踪：TTS 失败/打断时补发明确终态，避免编排端任务悬空 ────
+
+    def _clear_inflight(self, key: tuple[str, str]) -> InflightSpeak | None:
+        rec = self.inflight.pop(key, None)
+        if rec and rec.timer:
+            rec.timer.cancel()
+            rec.timer = None
+        return rec
+
+    def _clear_shop_inflight(self, sid: str) -> list[InflightSpeak]:
+        removed = []
+        for key in [k for k in self.inflight if k[0] == sid]:
+            rec = self._clear_inflight(key)
+            if rec:
+                removed.append(rec)
+        return removed
+
+    def _schedule_inflight(self, rec: InflightSpeak, delay: float, reason: str):
+        if rec.timer:
+            rec.timer.cancel()
+        loop = asyncio.get_running_loop()
+        rec.timer = loop.call_later(
+            max(1.0, delay),
+            lambda: asyncio.create_task(self._inflight_timeout((rec.shop_id, rec.request_id), reason)),
+        )
+
+    def _track_speak(self, sid: str, rid: str, run_id: str = "", sku: str = "", text_len: int = 0):
+        key = (sid, rid)
+        self._clear_inflight(key)
+        st = self.shops.get(sid)
+        rec = InflightSpeak(
+            shop_id=sid, request_id=rid,
+            run_id=run_id or (st.run_id if st else ""),
+            sku_id=sku or (st.current_sku if st else ""),
+            text_len=text_len,
+        )
+        self.inflight[key] = rec
+        self._schedule_inflight(rec, SPEAK_START_TIMEOUT, "speak_start_timeout")
+
+    def _track_engine_status(self, sid: str, rid: str, status: str):
+        """引擎 status:start/end 到达后更新在途记录；end 属于正常终态。"""
+        if not rid or status not in ("start", "end"):
+            return
+        rec = self.inflight.get((sid, rid))
+        if rec is None:
+            return
+        if status == "end":
+            self._clear_inflight((sid, rid))
+            return
+        if not rec.started:
+            rec.started = True
+            # 长话术按字符数放宽 end 等待窗口，避免误判为卡死（上限 300s）
+            self._schedule_inflight(
+                rec, min(300.0, max(SPEAK_END_TIMEOUT, rec.text_len / 3.0)), "speak_end_timeout"
+            )
+
+    async def _fail_inflight(self, rec: InflightSpeak, reason: str):
+        st = self.shops.get(rec.shop_id)
+        await self._emit({
+            "event": "status", "shop_id": rec.shop_id, "run_id": rec.run_id,
+            "request_id": rec.request_id,
+            "sku_id": rec.sku_id or (st.current_sku if st else ""),
+            "status": "failed", "reason": reason,
+            "callback_url": st.callback_url if st else "",
+        })
+
+    async def _inflight_timeout(self, key: tuple[str, str], reason: str):
+        if key not in self.inflight:
+            return
+        rec = self._clear_inflight(key)
+        if rec is not None:
+            logger.warning("[%s] speak %s failed: %s", rec.shop_id, rec.request_id, reason)
+            await self._fail_inflight(rec, reason)
+
+    async def _interrupt_inflight(self, sid: str):
+        for rec in self._clear_shop_inflight(sid):
+            await self._fail_inflight(rec, "interrupted")
+
     async def watch_shop(self, shop_id: str):
         """订阅 8010 的 SSE，标准化为编排事件并回传（断线自动重连）。"""
         while shop_id in self.shops:
@@ -291,6 +389,7 @@ class Gateway:
                         if not isinstance(payload, dict):
                             continue
                         rid = str(payload.get("request_id") or "")
+                        self._track_engine_status(shop_id, rid, str(payload.get("status") or ""))
                         ev = {
                             "event": "action" if "product_action" in payload or str(payload.get("status", "")).startswith("action_") else "status",
                             "shop_id": shop_id,
@@ -453,6 +552,7 @@ class Gateway:
                 if sid not in self.shops:
                     return err("unknown shop", 404)
                 await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {"action": "stop", "shop_id": sid})
+                await self._interrupt_inflight(sid)
                 await self._stop_relay(sid)
                 preview_mod.manager().stop(sid)
                 self.shops.pop(sid, None)
@@ -493,6 +593,7 @@ class Gateway:
                         "avatar": st.avatar, "refaudio": st.refaudio, "action_pack": st.action_pack,
                     }.items() if v is not None or k == "action_pack"}
                     await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {"action": "stop", "shop_id": sid})
+                    await self._interrupt_inflight(sid)
                     try:
                         code, res = await self._internal("POST", f"{INTERNAL_BASE}/api/live/shops", {
                             "action": "start", "shop_id": sid, "params": full_params,
@@ -566,13 +667,15 @@ class Gateway:
             return err(f"stream_config rejected: {res}", 400)
         return None
 
-    async def _speak_internal(self, sid: str, text: str, rid: str):
+    async def _speak_internal(self, sid: str, text: str, rid: str,
+                              run_id: str = "", sku: str = ""):
         """向 8010 下发一次 speak；编排端 /v1/command 与测试页共用。"""
         payload = {"sessionid": sid, "text": text, "type": "echo",
                    "request_id": rid, "interrupt": False}
         code, res = await self._internal("POST", f"{INTERNAL_BASE}/human", payload)
         if code != 200 or res.get("code") != 0:
             return err(f"speak failed: {res}", 502)
+        self._track_speak(sid, rid, run_id, sku, len(text))
         return ok({"accepted": True, "request_id": rid})
 
     async def command(self, request):
@@ -611,8 +714,9 @@ class Gateway:
                     code, res = await self._internal("POST", f"{INTERNAL_BASE}/human", payload)
                     if code != 200 or res.get("code") != 0:
                         return err(f"speak failed: {res}", 502)
+                    self._track_speak(sid, rid, run_id, sku or "", len(text))
                     return ok({"accepted": True, "request_id": rid})
-                return await self._speak_internal(sid, text, rid)
+                return await self._speak_internal(sid, text, rid, run_id, sku or "")
 
             if cmd == "action":
                 action = body.get("action")
@@ -637,6 +741,7 @@ class Gateway:
                 code, res = await self._internal("POST", f"{INTERNAL_BASE}/interrupt_talk", {"sessionid": sid})
                 if code != 200 or res.get("code") != 0:
                     return err(f"interrupt failed: {res}", 502)
+                await self._interrupt_inflight(sid)
                 return ok({"accepted": True, "request_id": rid})
 
             if cmd == "play_clip":
@@ -690,6 +795,7 @@ class Gateway:
             await self._internal("POST", f"{INTERNAL_BASE}/interrupt_talk", {"sessionid": sid})
         except Exception:
             pass
+        await self._interrupt_inflight(sid)
         rec = await clips.playback_start(rid, sid, asset["asset_id"], duration, mode)
         await self._emit({
             "event": "clip_playback", "status": "clip_playback_started",
