@@ -22,7 +22,9 @@
   GET  /v1/clips/{job_id}/video 下载 clip 成片（旧契约兼容）
   GET  /v1/clip-playbacks/{rid} 查询 play_clip 播放状态（旧契约兼容）
   GET  /v1/events               事件 SSE（可选 shop_id）
-  GET  /preview[/{shop_id}]     默认测试直播页面（is_true_live 未传时的推流落点）
+  GET  /preview[/{shop_id}]     默认测试直播页面（is_true_live 未传时的推流落点，含实时话术与演示输入）
+  GET  /preview/events/{sid}    测试页话术事件流（免鉴权只读白名单字段）
+  POST /preview/speak/{sid}     测试页发送话术（仅测试模式，真播拒绝）
 """
 
 from __future__ import annotations
@@ -564,6 +566,15 @@ class Gateway:
             return err(f"stream_config rejected: {res}", 400)
         return None
 
+    async def _speak_internal(self, sid: str, text: str, rid: str):
+        """向 8010 下发一次 speak；编排端 /v1/command 与测试页共用。"""
+        payload = {"sessionid": sid, "text": text, "type": "echo",
+                   "request_id": rid, "interrupt": False}
+        code, res = await self._internal("POST", f"{INTERNAL_BASE}/human", payload)
+        if code != 200 or res.get("code") != 0:
+            return err(f"speak failed: {res}", 502)
+        return ok({"accepted": True, "request_id": rid})
+
     async def command(self, request):
         guard = await self.check_auth(request)
         if guard:
@@ -592,14 +603,16 @@ class Gateway:
                     if not isinstance(sku, str) or not ASSET_ID_RE.fullmatch(sku):
                         return err("invalid sku_id")
                     st.current_sku = sku
-                payload = {"sessionid": sid, "text": text, "type": "echo",
-                           "request_id": rid, "interrupt": bool(body.get("interrupt", False))}
-                if isinstance(body.get("tts"), dict):
-                    payload["tts"] = body["tts"]
-                code, res = await self._internal("POST", f"{INTERNAL_BASE}/human", payload)
-                if code != 200 or res.get("code") != 0:
-                    return err(f"speak failed: {res}", 502)
-                return ok({"accepted": True, "request_id": rid})
+                if isinstance(body.get("tts"), dict) or body.get("interrupt"):
+                    payload = {"sessionid": sid, "text": text, "type": "echo",
+                               "request_id": rid, "interrupt": bool(body.get("interrupt", False))}
+                    if isinstance(body.get("tts"), dict):
+                        payload["tts"] = body["tts"]
+                    code, res = await self._internal("POST", f"{INTERNAL_BASE}/human", payload)
+                    if code != 200 or res.get("code") != 0:
+                        return err(f"speak failed: {res}", 502)
+                    return ok({"accepted": True, "request_id": rid})
+                return await self._speak_internal(sid, text, rid)
 
             if cmd == "action":
                 action = body.get("action")
@@ -1172,8 +1185,76 @@ def create_app():
         return web.Response(text=preview_mod.render_preview_page(sid),
                             content_type="text/html", charset="utf-8")
 
+    # 测试页话术事件流：免鉴权只读，只转发白名单字段，不泄露凭据/回调地址/内部 payload
+    async def preview_events(request):
+        sid = request.match_info["shop_id"]
+        if not SHOP_ID_RE.fullmatch(sid):
+            return err("invalid shop_id")
+        if sid not in gw.shops:
+            return err("unknown shop", 404)
+        resp = web.StreamResponse(headers={
+            "Content-Type": "text/event-stream", "Cache-Control": "no-cache",
+            "Connection": "keep-alive", "X-Accel-Buffering": "no",
+        })
+        await resp.prepare(request)
+        queue = asyncio.Queue(maxsize=200)
+        allow = {"event", "shop_id", "status", "text", "request_id", "sku_id", "ts",
+                 "speaking", "relay_up", "is_true_live", "reason"}
+
+        async def relay_loop():
+            while True:
+                ev = await gw.event_queue.get()
+                if ev.get("shop_id") != sid:
+                    continue
+                clean = {k: v for k, v in ev.items() if k in allow}
+                try:
+                    queue.put_nowait(clean)
+                except asyncio.QueueFull:
+                    pass
+
+        task = asyncio.create_task(relay_loop())
+        try:
+            await resp.write(b"event: ready\ndata: {}\n\n")
+            while True:
+                try:
+                    ev = await asyncio.wait_for(queue.get(), timeout=15)
+                    await resp.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8"))
+                except asyncio.TimeoutError:
+                    await resp.write(b": keepalive\n\n")
+        except (asyncio.CancelledError, ConnectionResetError):
+            pass
+        finally:
+            task.cancel()
+        return resp
+
+    # 测试页话术输入：仅 is_true_live=false 时允许，真播模式一律拒绝页面注入
+    async def preview_speak(request):
+        sid = request.match_info["shop_id"]
+        if not SHOP_ID_RE.fullmatch(sid):
+            return err("invalid shop_id")
+        st = gw.shops.get(sid)
+        if st is None:
+            return err("unknown shop: call POST /v1/shops start first", 409)
+        if st.true_live:
+            return err("test page speak is disabled in true_live mode")
+        try:
+            body = await request.json()
+        except Exception:
+            return err("invalid body")
+        text = body.get("text", "")
+        if not isinstance(text, str) or not 1 <= len(text) <= 1000:
+            return err("invalid text")
+        rid = str(body.get("request_id") or ("preview-" + uuid.uuid4().hex[:16]))
+        if not REQ_ID_RE.fullmatch(rid):
+            return err("invalid request_id")
+        if not st.remember(rid, st.run_id):
+            return ok({"duplicate": True, "request_id": rid})
+        return await gw._speak_internal(sid, text, rid)
+
     app.router.add_get("/preview/hls.min.js", preview_js)
     app.router.add_get("/preview/hls/{shop_id}/{path:.*}", preview_hls)
+    app.router.add_get("/preview/events/{shop_id}", preview_events)
+    app.router.add_post("/preview/speak/{shop_id}", preview_speak)
     app.router.add_get("/preview/{shop_id}", preview_page)
     app.router.add_get("/preview", preview_page)
 
